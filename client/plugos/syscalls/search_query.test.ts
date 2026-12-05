@@ -115,6 +115,104 @@ describe("find", () => {
     expect(await early.find("fern", { scope: "pages" })).toEqual(result);
   });
 
+  it("counts every hidden page out of total, not one per response", async () => {
+    // Two hidden pages, each with several passages: total counts *pages*, so
+    // both must leave it even though they contribute five items between them.
+    const result = {
+      items: [
+        match("Garden"),
+        match("Secret"),
+        match("Secret"),
+        match("Secret"),
+        match("Diary"),
+        match("Diary"),
+        match("Ferns"),
+      ],
+      total: 4,
+      partial: false,
+      notice: null,
+    };
+    const pages = [
+      { name: "Garden" },
+      { name: "Secret", pageDecoration: { hide: true } },
+      { name: "Diary", pageDecoration: { hide: true } },
+      { name: "Ferns" },
+    ];
+    const search = await serverSearch(async () =>
+      new Response(JSON.stringify(result)), pages);
+    const found = await search.find("fern", { scope: "pages" });
+    expect(found.items.map((m) => m.page)).toEqual(["Garden", "Ferns"]);
+    expect(found.total).toBe(2);
+  });
+
+  it("still subtracts a hidden page that has no item in this response", async () => {
+    // The server counts 50 matching pages but this response only carries the
+    // first few. "Ghost" is hidden and beyond that window, so it is in `total`
+    // with no item to filter. The count must drop it regardless, or paging
+    // ends on an empty page.
+    const result = {
+      items: [
+        match("Garden"),
+        match("Secret"),
+        match("Secret"),
+        match("Ferns"),
+      ],
+      total: 50,
+      partial: false,
+      notice: null,
+    };
+    const pages = [
+      { name: "Garden" },
+      { name: "Secret", pageDecoration: { hide: true } },
+      { name: "Ghost", pageDecoration: { hide: true } },
+      { name: "Ferns" },
+    ];
+    const search = await serverSearch(async () =>
+      new Response(JSON.stringify(result)), pages);
+    const found = await search.find("fern", { scope: "pages" });
+    expect(found.items.map((m) => m.page)).toEqual(["Garden", "Ferns"]);
+    expect(found.total).toBe(48);
+  });
+
+  it("reaches zero when every counted page is hidden", async () => {
+    // Both pages the server counted are hidden; one is beyond the response
+    // window, so it only exists in `total`. Nothing visible may remain.
+    const result = {
+      items: [match("Secret")],
+      total: 2,
+      partial: false,
+      notice: null,
+    };
+    const pages = [
+      { name: "Secret", pageDecoration: { hide: true } },
+      { name: "Ghost", pageDecoration: { hide: true } },
+    ];
+    const search = await serverSearch(async () =>
+      new Response(JSON.stringify(result)), pages);
+    const found = await search.find("fern", { scope: "pages" });
+    expect(found.items).toEqual([]);
+    expect(found.total).toBe(0);
+  });
+
+  it("keeps an explicit include complete, hidden pages and all", async () => {
+    // The include asks for hidden pages on purpose: no filtering and no count
+    // adjustment, so every passage and the server's total come back intact.
+    const result = {
+      items: [match("Secret"), match("Secret"), match("Diary")],
+      total: 2,
+      partial: false,
+      notice: null,
+    };
+    const pages = [
+      { name: "Secret", pageDecoration: { hide: true } },
+      { name: "Diary", pageDecoration: { hide: true } },
+    ];
+    const search = await serverSearch(async () =>
+      new Response(JSON.stringify(result)), pages);
+    const found = await search.find("fern", { include: ["Secret", "Diary"] });
+    expect(found).toEqual(result);
+  });
+
   it("sends hidden pages in exclude, and leaves an explicit include alone", async () => {
     const result = {
       items: [match("Secret")],

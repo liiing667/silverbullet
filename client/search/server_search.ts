@@ -52,20 +52,35 @@ const emptyResult = (): SearchResult => ({
 const serverScope = (scope: SearchScope | undefined) =>
   scope === "meta" ? "library" : scope;
 
-/** `result` without the matches in `hidden` pages, counted out of `total`. */
+/** `result` without the matches in `hidden` pages, counted out of `total`.
+ *
+ * The server's `total` counts matching *pages* (one per page, however many
+ * passages it contributes). A hidden page therefore lowers it by one whether
+ * or not its passages are in this response: a page beyond the limit window
+ * still counts in `total` while having no item here. Skipping it just because
+ * no item is hidden would overstate what is visible and let paging end on an
+ * empty page. */
 function withoutHidden(
   result: SearchResult,
   hidden: Set<string>,
 ): SearchResult {
   if (hidden.size === 0) return result;
-  const dropped = new Set(
+  // Hidden pages with an item in this response, and hidden pages the server
+  // counted but that this window doesn't show. The latter can't be named, so
+  // take how many counted pages have no item here, capped at the hidden pages
+  // not already accounted for.
+  const droppedInItems = new Set(
     result.items.filter((m) => hidden.has(m.page)).map((m) => m.page),
   );
-  if (dropped.size === 0) return result;
+  const shownPages = new Set(result.items.map((m) => m.page)).size;
+  const unshown = Math.max(0, result.total - shownPages);
+  const hiddenUnshown = Math.min(unshown, hidden.size - droppedInItems.size);
+  const droppedPages = droppedInItems.size + hiddenUnshown;
+  if (droppedPages === 0) return result;
   return {
     ...result,
-    items: result.items.filter((m) => !dropped.has(m.page)),
-    total: Math.max(0, result.total - dropped.size),
+    items: result.items.filter((m) => !hidden.has(m.page)),
+    total: Math.max(0, result.total - droppedPages),
   };
 }
 

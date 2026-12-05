@@ -33,6 +33,7 @@ An attempt at documenting the changes/new features introduced in each release.
 * Fix: a list item starting with a link whose text has escaped brackets, such as `- [\[Note\]](https://example.com)`, is no longer read as a task.
 * Fix: numeric `width` and `height` for `embed.youtube`, `embed.vimeo` and `embed.peertube` now apply, as pixels.
 * Fix: the image viewer's toolbar icons show on iOS Safari.
+* Fix: [[Features/Search]] now counts every page hidden by a page decoration out of the result total, including hidden pages beyond the current page of results, so the count matches what is visible and paging no longer ends on an empty page. Explicitly asking for a hidden page still returns its full result.
 
 ## 3.0.0
 * [[Reference/Theming]]: themes are here along with a significant visual refresh. Themes can can be distributed as libraries. SilverBullet comes with **SilverBullet Light** and **SilverBullet Dark**. Pick a theme for the whole space in [[Workbench/Configuration]] (Appearance → Theme), or for one device with `Theme: Select`.
