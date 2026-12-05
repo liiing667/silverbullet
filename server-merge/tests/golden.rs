@@ -194,8 +194,14 @@ fn crlf_input_lines_preserved_verbatim_in_hunk_bodies() {
 #[test]
 fn contains_conflict_markers_detects_marker_line() {
     assert!(contains_conflict_markers("<<<<<<< SB sha256:abc123\nfoo\n"));
+    assert!(contains_conflict_markers(
+        "<<<<<<< SB sha256:abc123\nfoo\n=======\nbar\n"
+    ));
     assert!(!contains_conflict_markers("plain text\nno markers here\n"));
     assert!(!contains_conflict_markers("=======\n"));
+    assert!(!contains_conflict_markers(
+        "```\n<<<<<<< SB sha256:abc123\nfoo\n=======\nbar\n```\n"
+    ));
 }
 
 fn assert_full_symmetry(base: &str, a: &str, b: &str) {

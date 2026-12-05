@@ -1,6 +1,6 @@
-import { ChangeSet, Text } from "@codemirror/state";
+import { ChangeSet } from "@codemirror/state";
 import { diffAndPrepareChanges } from "./codemirror/cm_util.ts";
-import { findConflictHunks } from "./codemirror/syntax/conflict_markers.ts";
+import { hasUnresolvedSbConflictMarkers } from "./spaces/conflict_markers.ts";
 
 export type ExternalMerge = {
   /** Applies to `current`. Empty when there is nothing to do *or* when the
@@ -192,9 +192,9 @@ function lineIndexer(base: string): {
 // Only SB's own marker grammar is the merge kernel's authoritative output —
 // a git-style hunk in disk content is just ordinary text (e.g. a pasted
 // example) and must go through the normal 3-way merge/defer path instead
-// of triggering a wholesale replace.
+// of triggering a wholesale replace. An incomplete block is included: it is
+// what an interrupted conflict write leaves behind, and applying it verbatim
+// lets the editor offer its repair prompt instead of merging it away.
 function hasConflictMarkers(text: string): boolean {
-  return findConflictHunks(Text.of(text.split("\n"))).some(
-    (hunk) => hunk.kind === "sb",
-  );
+  return hasUnresolvedSbConflictMarkers(text);
 }

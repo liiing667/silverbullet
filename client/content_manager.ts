@@ -38,6 +38,7 @@ import { externalSource } from "./codemirror/external_presence.ts";
 import {
   type ConflictHunk,
   findConflictHunks,
+  findIncompleteConflictHunks,
 } from "./codemirror/syntax/conflict_markers.ts";
 import {
   type ActiveDocumentEditor,
@@ -131,6 +132,8 @@ export class ContentManager {
   /** Renames and deletions other clients announced, for the open page. */
   private readonly remoteMoves = new RemoteMoves();
   private goneNoticeId?: number;
+  /** Persistent notice for a page whose save is waiting on conflict repair. */
+  private incompleteConflictNotice?: { path: Path; id: number };
   // lastModified backing lastKnownDiskText, used to reject an apply whose
   // fetched content is older than what's already applied (out-of-order
   // resolution of overlapping reloads for the same page)
@@ -312,6 +315,21 @@ export class ContentManager {
           }
           const pageName = getNameFromPath(path);
 
+          // An interrupted conflict write leaves a start/separator block with
+          // no closing marker. Saving it as ordinary text would make the next
+          // sync carry that damage further, so hold the write until the editor
+          // widget's repair action has replaced the block.
+          if (isMarkdownPath(path)) {
+            const incomplete = findIncompleteConflictHunks(
+              Text.of(this.client.editorView.state.sliceDoc(0).split("\n")),
+            );
+            if (incomplete.length > 0) {
+              this.notifyIncompleteConflict(path, incomplete[0].from);
+              return resolve();
+            }
+          }
+          this.clearIncompleteConflictNotice();
+
           const divergentBase = this.settlePendingExternal();
           if (divergentBase !== undefined) {
             await this.client
@@ -416,6 +434,38 @@ export class ContentManager {
   retryFailedSave(): Promise<void> {
     if (!this.saveFailed) return Promise.resolve();
     return this.save(true).catch(() => {});
+  }
+
+  private notifyIncompleteConflict(path: Path, from: number) {
+    if (this.incompleteConflictNotice?.path === path) return;
+    this.clearIncompleteConflictNotice();
+    const id = this.client.ui.flashNotification(
+      "This page has an incomplete conflict. Choose a version or remove the markers in the conflict prompt before saving.",
+      "error",
+      {
+        timeout: 0,
+        actions: [
+          {
+            name: "Review conflict",
+            run: () => {
+              if (this.client.currentPath() !== path) return;
+              this.client.editorView.dispatch({
+                selection: { anchor: from },
+                scrollIntoView: true,
+              });
+              this.client.editorView.focus();
+            },
+          },
+        ],
+      },
+    );
+    this.incompleteConflictNotice = { path, id };
+  }
+
+  private clearIncompleteConflictNotice() {
+    if (this.incompleteConflictNotice === undefined) return;
+    this.client.ui.dismissNotification(this.incompleteConflictNotice.id);
+    this.incompleteConflictNotice = undefined;
   }
 
   /**

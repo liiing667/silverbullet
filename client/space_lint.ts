@@ -11,7 +11,10 @@ import type {
 } from "@silverbulletmd/silverbullet/type/client";
 import type { PageMeta } from "@silverbulletmd/silverbullet/type/index";
 import { Text } from "@codemirror/state";
-import { findConflictHunks } from "./codemirror/syntax/conflict_markers.ts";
+import {
+  findConflictHunks,
+  findIncompleteConflictHunks,
+} from "./codemirror/syntax/conflict_markers.ts";
 import { parse } from "./markdown_parser/parse_tree.ts";
 import { extendedMarkdownLanguage } from "./markdown_parser/parser.ts";
 import { isLuaWidgetError } from "./space_lua/render_lua_markdown.ts";
@@ -213,6 +216,15 @@ async function lintPage(
       from: hunk.from,
       severity: "error",
       message: "Unresolved merge conflict",
+      source: "conflict",
+    });
+  }
+  for (const hunk of findIncompleteConflictHunks(Text.of(text.split("\n")))) {
+    raw.push({
+      from: hunk.from,
+      severity: "error",
+      message:
+        "Incomplete merge conflict — choose a version in the page to repair it",
       source: "conflict",
     });
   }

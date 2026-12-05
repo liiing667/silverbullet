@@ -53,7 +53,19 @@ export type ConflictHunk = {
   first: ConflictSection;
   base?: ConflictSection;
   second: ConflictSection;
+  /**
+   * Present when the block was only partially written (for example a sync
+   * was interrupted before the closing marker). Such a block is not safe to
+   * treat as ordinary prose: the editor renders it as a repairable conflict
+   * instead of letting a later save carry the broken markers along.
+   */
+  incomplete?: IncompleteConflictReason;
 };
+
+export type IncompleteConflictReason =
+  | "missing-base"
+  | "missing-separator"
+  | "missing-end";
 
 export type ConflictResolveAction = "first" | "second" | "both" | "base";
 
@@ -498,6 +510,114 @@ export function findConflictHunks(doc: Text): ConflictHunk[] {
   return hunks;
 }
 
+/**
+ * Find SB conflict blocks that were cut short before their closing marker.
+ *
+ * A complete block is handled by `findConflictHunks`; this deliberately
+ * only returns the damaged remainder so the complete-hunk contract is
+ * unchanged. Fence masking is applied to the opening line here: an
+ * incomplete conflict example in documentation (for example inside a
+ * fenced code block) is prose, not a page that needs repair.
+ *
+ * The scanner treats the next start marker (or the end of the document) as
+ * the end of the damaged block. Missing sections are represented as empty
+ * sections, so the same repair actions can still be offered.
+ */
+export function findIncompleteConflictHunks(doc: Text): ConflictHunk[] {
+  const totalLines = doc.lines;
+  const fenceMask = computeFenceMask(doc);
+  const complete = findConflictHunks(doc);
+  const incomplete: ConflictHunk[] = [];
+  let n = 1;
+
+  while (n <= totalLines) {
+    const startLine = doc.line(n);
+    const start = matchStartLine(startLine.text);
+    if (
+      start === null ||
+      start.kind !== "sb" ||
+      fenceMask[n] ||
+      complete.some(
+        (hunk) => startLine.from >= hunk.from && startLine.from < hunk.to,
+      )
+    ) {
+      n++;
+      continue;
+    }
+
+    let stopLine = totalLines + 1;
+    for (let i = n + 1; i <= totalLines; i++) {
+      const line = doc.line(i);
+      if (
+        complete.some((hunk) => line.from >= hunk.from && line.from < hunk.to)
+      ) {
+        stopLine = i;
+        break;
+      }
+      if (!fenceMask[i] && matchStartLine(line.text) !== null) {
+        stopLine = i;
+        break;
+      }
+    }
+
+    let baseLine: Line | undefined;
+    let baseMatch: MarkerMatch | undefined;
+    let sepLine: Line | undefined;
+    for (let i = n + 1; i < stopLine; i++) {
+      const line = doc.line(i);
+      if (baseLine === undefined) {
+        const base = matchBaseLine(line.text);
+        if (base?.kind === "sb" && base.markerSize === 7) {
+          baseLine = line;
+          baseMatch = base;
+          continue;
+        }
+        if (matchSeparatorLine(line.text, 7)) {
+          sepLine = line;
+          break;
+        }
+        continue;
+      }
+      if (matchSeparatorLine(line.text, 7)) {
+        sepLine = line;
+        break;
+      }
+    }
+
+    const to = stopLine <= totalLines ? doc.line(stopLine).from : doc.length;
+    const firstTo = baseLine?.from ?? sepLine?.from ?? to;
+    const first = readSection(doc, startLine.to + 1, firstTo, start.hash);
+    const base =
+      baseLine && baseMatch
+        ? readSection(doc, baseLine.to + 1, sepLine?.from ?? to, baseMatch.hash)
+        : undefined;
+    const second = sepLine
+      ? readSection(doc, sepLine.to + 1, to, "")
+      : readSection(doc, to, to, "");
+    const incompleteReason: IncompleteConflictReason =
+      baseLine && sepLine
+        ? "missing-end"
+        : sepLine
+          ? "missing-base"
+          : baseLine
+            ? "missing-separator"
+            : "missing-base";
+
+    incomplete.push({
+      from: startLine.from,
+      to,
+      kind: "sb",
+      first,
+      base,
+      second,
+      incomplete: incompleteReason,
+    });
+    n = stopLine;
+  }
+
+  return incomplete;
+}
+
 export function resolveHunk(
   hunk: ConflictHunk,
   action: ConflictResolveAction,
@@ -571,20 +691,61 @@ export class ConflictWidget extends WidgetType {
     super();
   }
 
+  private currentHunk(): ConflictHunk | undefined {
+    return [
+      ...findConflictHunks(this.client.editorView.state.doc),
+      ...findIncompleteConflictHunks(this.client.editorView.state.doc),
+    ].find(
+      (hunk) =>
+        hunk.from === this.hunk.from &&
+        hunk.to === this.hunk.to &&
+        hunk.incomplete === this.hunk.incomplete,
+    );
+  }
+
   private resolve(action: ConflictResolveAction) {
     if (this.client.editorView.state.readOnly) return;
-    const current = findConflictHunks(this.client.editorView.state.doc).find(
-      (hunk) => hunk.from === this.hunk.from && hunk.to === this.hunk.to,
-    );
+    const current = this.currentHunk();
     if (
       !current ||
       !sectionEq(current.first, this.hunk.first) ||
-      !sectionEq(current.second, this.hunk.second)
+      !sectionEq(current.second, this.hunk.second) ||
+      (current.base === undefined) !== (this.hunk.base === undefined) ||
+      (current.base &&
+        this.hunk.base &&
+        !sectionEq(current.base, this.hunk.base))
     )
       return;
     const { from, to, insert } = resolveHunk(this.hunk, action);
     this.client.editorView.dispatch({
       changes: { from, to, insert },
+      annotations: isolateHistory.of("full"),
+    });
+    this.client.focus();
+  }
+
+  private removeIncompleteMarkers() {
+    if (this.client.editorView.state.readOnly) return;
+    const current = this.currentHunk();
+    if (
+      !current ||
+      !sectionEq(current.first, this.hunk.first) ||
+      !sectionEq(current.second, this.hunk.second) ||
+      (current.base === undefined) !== (this.hunk.base === undefined) ||
+      (current.base &&
+        this.hunk.base &&
+        !sectionEq(current.base, this.hunk.base))
+    )
+      return;
+    this.client.editorView.dispatch({
+      changes: {
+        from: this.hunk.from,
+        to: this.hunk.to,
+        insert:
+          this.hunk.first.text +
+          (this.hunk.base?.text ?? "") +
+          this.hunk.second.text,
+      },
       annotations: isolateHistory.of("full"),
     });
     this.client.focus();
@@ -674,6 +835,9 @@ export class ConflictWidget extends WidgetType {
   override toDOM(): HTMLElement {
     const container = document.createElement("div");
     container.className = "sb-conflict-widget";
+    if (this.hunk.incomplete) {
+      container.classList.add("sb-conflict-incomplete");
+    }
 
     const buttonBar = document.createElement("div");
     buttonBar.className = "sb-conflict-button-bar";
@@ -691,6 +855,15 @@ export class ConflictWidget extends WidgetType {
         () => this.editManually(),
       ),
     );
+    if (this.hunk.incomplete) {
+      buttonBar.appendChild(
+        this.createButton(
+          "Remove markers",
+          "Remove the incomplete conflict markers without deleting any text",
+          () => this.removeIncompleteMarkers(),
+        ),
+      );
+    }
     const label = document.createElement("span");
     label.className = "sb-comment-label";
     label.textContent = "edit conflict";
@@ -698,7 +871,9 @@ export class ConflictWidget extends WidgetType {
 
     const prompt = document.createElement("div");
     prompt.className = "sb-conflict-prompt";
-    prompt.textContent = "Select the version you'd like to keep:";
+    prompt.textContent = this.hunk.incomplete
+      ? "This conflict block is incomplete. Choose the version to keep and repair the page:"
+      : "Select the version you'd like to keep:";
 
     const sections = document.createElement("div");
     sections.className = "sb-conflict-sections";
@@ -741,6 +916,7 @@ export class ConflictWidget extends WidgetType {
     if (other.hunk.from !== this.hunk.from) return false;
     if (other.hunk.to !== this.hunk.to) return false;
     if (other.hunk.kind !== this.hunk.kind) return false;
+    if (other.hunk.incomplete !== this.hunk.incomplete) return false;
     if (!sectionEq(other.hunk.first, this.hunk.first)) return false;
     if (!sectionEq(other.hunk.second, this.hunk.second)) return false;
     const otherBase = other.hunk.base;
@@ -784,7 +960,10 @@ class ManualConflictWidget extends WidgetType {
 
 export function conflictMarkers(client: Client) {
   const decorations = decoratorStateField((state: EditorState) => {
-    const hunks = findConflictHunks(state.doc);
+    const hunks = [
+      ...findConflictHunks(state.doc),
+      ...findIncompleteConflictHunks(state.doc),
+    ];
     const manual = state.field(manualConflicts);
     const widgets: Range<Decoration>[] = [];
     if (
@@ -802,7 +981,9 @@ export function conflictMarkers(client: Client) {
     }
     for (const hunk of hunks) {
       if (
-        (hunk.kind === "sb" && isCursorInRange(state, [hunk.from, hunk.to])) ||
+        (!hunk.incomplete &&
+          hunk.kind === "sb" &&
+          isCursorInRange(state, [hunk.from, hunk.to])) ||
         state.field(manualConflicts).includes(hunk.from)
       ) {
         continue;

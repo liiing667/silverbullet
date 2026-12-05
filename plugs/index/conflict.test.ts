@@ -92,6 +92,32 @@ test("containsConflictMarkers: false for a fenced code block with a full git exa
   expect(containsConflictMarkers(fenced)).toBe(false);
 });
 
+test("containsConflictMarkers: true for an incomplete SB conflict block", () => {
+  const incompleteSb = [
+    "<<<<<<< SB sha256:aaaa1111",
+    "first version line",
+    "||||||| SB BASE sha256:base1111",
+    "base line",
+    "=======",
+    "second version line",
+    // no closing ">>>>>>> SB sha256:..." line
+  ].join("\n");
+  expect(containsConflictMarkers(incompleteSb)).toBe(true);
+});
+
+test("containsConflictMarkers: false for a fenced incomplete SB example", () => {
+  const fencedIncomplete = [
+    "What a conflict looks like while it is being written:",
+    "```",
+    "<<<<<<< SB sha256:aaaa1111",
+    "first version line",
+    "=======",
+    "second version line",
+    "```",
+  ].join("\n");
+  expect(containsConflictMarkers(fencedIncomplete)).toBe(false);
+});
+
 // Fenced code must not hide SilverBullet conflict markers; match the widget grammar.
 test("containsConflictMarkers: true for an SB hunk whose sides contain fence openers", () => {
   const text = [

@@ -6,6 +6,7 @@ import {
   ConflictWidget,
   computeFenceMask,
   findConflictHunks,
+  findIncompleteConflictHunks,
   resolveHunk,
   sectionTitle,
 } from "./conflict_markers.ts";
@@ -410,6 +411,88 @@ describe("findConflictHunks — git grammar", () => {
     ].join("");
 
     expect(findConflictHunks(docOf(text))).toEqual([]);
+  });
+});
+
+describe("findIncompleteConflictHunks — interrupted writes", () => {
+  test("finds an SB block that has a separator but no closing marker", () => {
+    const text = [
+      "Before\n",
+      "<<<<<<< SB sha256:aaa111\n",
+      "mine\n",
+      "||||||| SB BASE sha256:ccc222\n",
+      "root\n",
+      "=======\n",
+      "theirs\n",
+    ].join("");
+
+    const hunks = findIncompleteConflictHunks(docOf(text));
+
+    expect(hunks).toHaveLength(1);
+    expect(hunks[0].kind).toBe("sb");
+    expect(hunks[0].incomplete).toBe("missing-end");
+    expect(hunks[0].from).toBe(text.indexOf("<<<<<<<"));
+    expect(hunks[0].to).toBe(text.length);
+    expect(hunks[0].first.text).toBe("mine\n");
+    expect(hunks[0].base?.text).toBe("root\n");
+    expect(hunks[0].second.text).toBe("theirs\n");
+  });
+
+  test("stops an incomplete block at the next start marker", () => {
+    const text = [
+      "<<<<<<< SB sha256:aaa111\n",
+      "mine\n",
+      "=======\n",
+      "theirs\n",
+      "\n",
+      "<<<<<<< SB sha256:bbb222\n",
+      "more\n",
+      "||||||| SB BASE sha256:ccc333\n",
+      "root\n",
+      "=======\n",
+      "other\n",
+      ">>>>>>> SB sha256:ddd444\n",
+    ].join("");
+
+    const incomplete = findIncompleteConflictHunks(docOf(text));
+    const complete = findConflictHunks(docOf(text));
+
+    expect(incomplete).toHaveLength(1);
+    expect(incomplete[0].to).toBe(text.indexOf("<<<<<<< SB sha256:bbb"));
+    expect(incomplete[0].second.text).toBe("theirs\n\n");
+    expect(complete).toHaveLength(1);
+    expect(complete[0].from).toBe(text.indexOf("<<<<<<< SB sha256:bbb"));
+  });
+
+  test("offers the sections still present when the base marker is missing", () => {
+    const text = [
+      "<<<<<<< SB sha256:aaa111\n",
+      "mine\n",
+      "=======\n",
+      "theirs\n",
+    ].join("");
+
+    const hunks = findIncompleteConflictHunks(docOf(text));
+
+    expect(hunks).toHaveLength(1);
+    expect(hunks[0].incomplete).toBe("missing-base");
+    expect(hunks[0].base).toBeUndefined();
+    expect(hunks[0].first.text).toBe("mine\n");
+    expect(hunks[0].second.text).toBe("theirs\n");
+  });
+
+  test("ignores a fenced incomplete example in documentation", () => {
+    const text = [
+      "How a conflict looks while it is being written:\n",
+      "```\n",
+      "<<<<<<< SB sha256:aaa111\n",
+      "mine\n",
+      "=======\n",
+      "theirs\n",
+      "```\n",
+    ].join("");
+
+    expect(findIncompleteConflictHunks(docOf(text))).toEqual([]);
   });
 });
 

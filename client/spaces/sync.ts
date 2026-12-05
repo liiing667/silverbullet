@@ -9,6 +9,7 @@ import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import mime from "mime";
 import { EventEmitter } from "../plugos/event.ts";
 import type { BaseStore } from "./base_store.ts";
+import { hasUnresolvedSbConflictMarkers } from "./conflict_markers.ts";
 import { isStdLibFile } from "./constants.ts";
 import { syncFolders } from "./folder_sync.ts";
 import {
@@ -861,6 +862,15 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
     snapshot: SyncSnapshot,
   ): Promise<number> {
     const { data, meta } = await this.primary.readFile(path);
+    if (this.hasUnresolvedConflictMarkers(data)) {
+      console.warn(
+        "[sync]",
+        "Not pushing a page with unresolved conflict markers",
+        path,
+      );
+      void this.emit("syncConflict", path);
+      return 0;
+    }
     try {
       const precondition = await pushPrecondition(
         this.secondary,
@@ -941,10 +951,42 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
     path: string,
     snapshot: SyncSnapshot,
   ): Promise<number> {
+    if (await this.primaryHasUnresolvedConflictMarkers(path)) {
+      console.warn(
+        "[sync]",
+        "Not reconciling a page with unresolved conflict markers",
+        path,
+      );
+      void this.emit("syncConflict", path);
+      return 0;
+    }
     const reconciled = await this.tryReconcile(path, snapshot);
     return reconciled !== null
       ? reconciled
       : await this.callConflictResolver(path, snapshot);
+  }
+
+  private hasUnresolvedConflictMarkers(data: Uint8Array): boolean {
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    } catch {
+      return false;
+    }
+    return hasUnresolvedSbConflictMarkers(text);
+  }
+
+  private async primaryHasUnresolvedConflictMarkers(
+    path: string,
+  ): Promise<boolean> {
+    try {
+      const { data } = await this.primary.readFile(path);
+      return this.hasUnresolvedConflictMarkers(data);
+    } catch {
+      // Missing (or unreadable) local files are not this guard's concern; the
+      // caller's normal delete/edit rules handle them.
+      return false;
+    }
   }
 
   /**

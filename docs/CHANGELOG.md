@@ -15,6 +15,7 @@ An attempt at documenting the changes/new features introduced in each release.
   * Fix: `date.tomorrow()` and `date.yesterday()` gave the wrong day late in the evening around a daylight saving change.
 * Convenience APIs: [[API/dom]] helpers: `dom.trackPointer` follows a pointer drag (frame-coalesced moves, drag cursor, cancel on Escape), and `dom.onConnected` runs code once an element is on screen.
 * `view.define` takes a `priority` to order views that share a page dock: higher draws first, so a library can put its own page-bottom view above Linked Mentions ([[API/view]]).
+* Fix: a conflict block left incomplete by an interrupted sync (for example the opening and separator lines without a closing line) is now shown as a repairable conflict in the editor. Saves and sync are held until it is resolved, so the broken markers cannot be carried into the next sync. Fenced conflict examples in documentation are ignored.
 * Wiki links built with `markdown.link` now show the target's `displayName` when no alias is given.
 * Fix: `assert` now behaves as in standard Lua: it returns all its arguments (so `local n = assert(tonumber(s))` works), only `nil` and `false` fail it (no longer `0` or `""`), and it raises its message as given, or `assertion failed!`.
 * [[Integrations/CLI]]: `sb` reads the token from the `SB_TOKEN` environment variable when `--token` is not given, so secret managers can supply it without exposing it on the command line.

@@ -89,6 +89,23 @@ describe("lintPages", () => {
     ]);
   });
 
+  test("reports an incomplete conflict block with a repair hint", async () => {
+    const text =
+      "Intro\n<<<<<<< SB sha256:aaaa\nmine\n||||||| SB BASE sha256:bbbb\nbase\n=======\ntheirs\n";
+    const found = await lintPages(fakeDeps({ Notes: text }), ["Notes"]);
+    expect(found).toEqual([
+      {
+        page: "Notes",
+        line: 2,
+        column: 1,
+        severity: "error",
+        message:
+          "Incomplete merge conflict — choose a version in the page to repair it",
+        source: "conflict",
+      },
+    ]);
+  });
+
   test("collects listener diagnostics with page, position and source, leaving out hints", async () => {
     const text = "---\nfoo: [\n---\nHello\n";
     const events: any[] = [];

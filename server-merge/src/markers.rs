@@ -11,9 +11,43 @@ pub(crate) fn sha256_hex(text: &str) -> String {
     hex
 }
 
+fn fenced_lines(text: &str) -> Vec<bool> {
+    let mut mask = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let spaces = line.bytes().take_while(|b| *b == b' ').count();
+        let candidate = if spaces <= 3 { &line[spaces..] } else { line };
+        if let Some((fence_char, fence_len)) = fence {
+            let run = candidate.chars().take_while(|c| *c == fence_char).count();
+            let closing = run >= fence_len && candidate[run..].trim().is_empty();
+            if closing {
+                fence = None;
+                mask.push(false);
+            } else {
+                mask.push(true);
+            }
+            continue;
+        }
+        let run = candidate
+            .chars()
+            .take_while(|c| matches!(c, '`' | '~'))
+            .count();
+        if run >= 3 {
+            fence = Some((candidate.chars().next().unwrap(), run));
+        }
+        mask.push(false);
+    }
+    mask
+}
+
+/// Any unresolved SB start marker, complete or truncated, outside a fenced
+/// documentation example.
 pub fn contains_conflict_markers(text: &str) -> bool {
+    let fence_mask = fenced_lines(text);
     text.lines()
-        .any(|line| line.starts_with("<<<<<<< SB sha256:"))
+        .enumerate()
+        .any(|(index, line)| !fence_mask[index] && line.starts_with("<<<<<<< SB sha256:"))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -215,13 +215,23 @@ describe("computeExternalChanges", () => {
       expect(cs.changes.empty).toBe(true);
     });
 
-    it("ignores an incomplete marker-looking line and keeps the 3-way merge", () => {
+    it("applies an incomplete marker document verbatim so the editor can offer repair", () => {
       const base = "intro\nbody\n";
-      const disk = "intro\n<<<<<<< SB sha256:deadbeef\nbody\n"; // no closing marker
+      const disk = "intro\n<<<<<<< SB sha256:deadbeef\nbody\n=======\nother\n"; // no closing marker
+      const current = "intro\nbody\nlocal tail\n";
+      const cs = computeExternalChanges(base, disk, current);
+      expect(cs.deferred).toBe(false);
+      expect(apply(current, cs)).toBe(disk);
+    });
+
+    it("leaves a fenced incomplete example in ordinary prose", () => {
+      const base = "intro\nbody\n";
+      const disk =
+        "intro\n```\n<<<<<<< SB sha256:deadbeef\nbody\n=======\nother\n```\n";
       const current = "intro\nbody\nlocal tail\n";
       const cs = computeExternalChanges(base, disk, current);
       expect(apply(current, cs)).toBe(
-        "intro\n<<<<<<< SB sha256:deadbeef\nbody\nlocal tail\n",
+        "intro\n```\n<<<<<<< SB sha256:deadbeef\nbody\n=======\nother\n```\nlocal tail\n",
       );
     });
 

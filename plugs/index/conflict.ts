@@ -268,6 +268,19 @@ function findCompleteHunkOffsets(text: string): number[] {
   return offsets;
 }
 
+/** An SB start marker outside a fenced code block, whether or not the block
+ * was completed. An interrupted conflict write leaves exactly this behind. */
+function hasUnresolvedSbStart(lines: DocLine[], fenceMask: boolean[]): boolean {
+  return lines.some(
+    (line, i) =>
+      !fenceMask[i] && stripTrailingCR(line.text).startsWith(SB_START_PREFIX),
+  );
+}
+
 export function containsConflictMarkers(text: string): boolean {
-  return findCompleteHunkOffsets(text).length > 0;
+  const lines = splitLines(text);
+  return (
+    findCompleteHunkOffsets(text).length > 0 ||
+    hasUnresolvedSbStart(lines, computeFenceMask(lines))
+  );
 }

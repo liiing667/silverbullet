@@ -380,14 +380,55 @@ fn tick_once(
     })
 }
 
-/// A complete `<<<<<<<` / `=======` / `>>>>>>>` triple, in order. Requiring
-/// all three keeps a page that merely quotes a marker line from reading as
-/// conflicted. A false positive only leaves the space paused, which is the
-/// safe direction; a false negative would commit markers.
+fn fenced_lines(body: &str) -> Vec<bool> {
+    let mut mask = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in body.lines() {
+        let text = line.trim_end_matches('\r');
+        let spaces = text.bytes().take_while(|b| *b == b' ').count();
+        let candidate = if spaces <= 3 { &text[spaces..] } else { text };
+        if let Some((fence_char, fence_len)) = fence {
+            let run = candidate.chars().take_while(|c| *c == fence_char).count();
+            let closing = run >= fence_len && candidate[run..].trim().is_empty();
+            if closing {
+                fence = None;
+                mask.push(false);
+            } else {
+                mask.push(true);
+            }
+            continue;
+        }
+        let run = candidate
+            .chars()
+            .take_while(|c| matches!(c, '`' | '~'))
+            .count();
+        if run >= 3 {
+            let fence_char = candidate.chars().next().unwrap();
+            fence = Some((fence_char, run));
+        }
+        mask.push(false);
+    }
+    mask
+}
+
+/// A complete `<<<<<<<` / `=======` / `>>>>>>>` triple, or an SB start marker
+/// without a closing one. The latter is exactly what an interrupted conflict
+/// write leaves behind; treating it as ordinary text would let the next sync
+/// commit the damage. Fenced examples in documentation are ignored.
+/// A false positive only leaves the space paused, which is the safe direction;
+/// a false negative would commit markers.
 pub fn has_conflict_markers(body: &str) -> bool {
     let mut seen_start = false;
     let mut seen_sep = false;
-    for line in body.lines() {
+    let fence_mask = fenced_lines(body);
+    for (index, line) in body.lines().enumerate() {
+        if fence_mask[index] {
+            continue;
+        }
+        let line = line.trim_end_matches('\r');
+        if line.starts_with("<<<<<<< SB sha256:") {
+            return true;
+        }
         if line.starts_with("<<<<<<< ") {
             seen_start = true;
             seen_sep = false;
@@ -824,13 +865,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn marker_detection_needs_a_complete_triple() {
+    fn marker_detection_blocks_incomplete_sb_blocks_but_not_fenced_examples() {
         assert!(has_conflict_markers(
             "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\nb\n"
         ));
         assert!(!has_conflict_markers("just some prose\n"));
         assert!(!has_conflict_markers("<<<<<<< HEAD\nmine\n"));
         assert!(!has_conflict_markers(">>>>>>> x\n=======\n<<<<<<< y\n"));
+        assert!(has_conflict_markers(
+            "<<<<<<< SB sha256:aaaa\nmine\n=======\ntheirs\n"
+        ));
+        assert!(!has_conflict_markers(
+            "```\n<<<<<<< SB sha256:aaaa\nmine\n=======\ntheirs\n```\n"
+        ));
+        assert!(!has_conflict_markers(
+            "```\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n```\n"
+        ));
         assert!(has_conflict_markers(
             "<<<<<<< HEAD\nmine\n======= \ntheirs\n>>>>>>> origin/main\n"
         ));

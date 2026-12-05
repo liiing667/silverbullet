@@ -213,6 +213,7 @@ function makeClientStub(opts: {
     ui: {
       viewState,
       flashNotification: opts.flashNotification ?? (() => {}),
+      dismissNotification: (_id: number) => {},
       viewDispatch: (action: {
         type: string;
         path?: string;
@@ -1325,6 +1326,68 @@ describe("ContentManager conflict-marker documents (regression)", () => {
     await cm.reloadPageContent("sync");
 
     expect(client.editorView.state.sliceDoc()).toBe(markerDoc);
+  });
+
+  test("an incomplete conflict block is held back until the page is repaired", async () => {
+    const incomplete = [
+      "Line1",
+      "<<<<<<< SB sha256:aaaaaaaa",
+      "Line2 changed by Remote",
+      "||||||| SB BASE sha256:bbbbbbbb",
+      "Line2 original",
+      "=======",
+      "Line2 changed by Tab1",
+      "",
+    ].join("\n");
+    let diskText = incomplete;
+    let diskModified = "2026-01-01T00:00:00.000";
+    const writes: string[] = [];
+    const notices: { message: string; actions?: any[] }[] = [];
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: async () => ({ text: diskText, meta: pageMeta(diskModified) }),
+      writePage: async (_name, text) => {
+        writes.push(text);
+        diskText = text;
+        diskModified = "2026-01-01T00:00:10.000";
+        return pageMeta(diskModified);
+      },
+    });
+    const anyClient = client as any;
+    anyClient.ui.flashNotification = (
+      message: string,
+      _type?: string,
+      options?: { actions?: any[] },
+    ) => {
+      notices.push({ message, actions: options?.actions });
+      return notices.length;
+    };
+    anyClient.ui.dismissNotification = () => {};
+    client.currentPathValue = "index.md";
+    const cm = new ContentManager(client as unknown as Client);
+
+    await cm.loadPage({ path: "index.md" }, false);
+    client.editorView.dispatch({
+      changes: { from: client.editorView.state.doc.length, insert: "tail\n" },
+    });
+    client.viewState.unsavedChanges = true;
+    await cm.save(true);
+
+    expect(writes).toEqual([]);
+    expect(notices.at(-1)?.message).toContain("incomplete conflict");
+    expect(notices.at(-1)?.actions?.[0]?.name).toBe("Review conflict");
+
+    client.editorView.dispatch({
+      changes: {
+        from: 0,
+        to: client.editorView.state.doc.length,
+        insert: "Line1\nLine2 changed by Tab1\ntail\n",
+      },
+    });
+    client.viewState.unsavedChanges = true;
+    await cm.save(true);
+
+    expect(writes).toEqual(["Line1\nLine2 changed by Tab1\ntail\n"]);
   });
 });
 
