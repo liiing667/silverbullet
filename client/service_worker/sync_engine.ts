@@ -1,4 +1,6 @@
 import { jitter } from "@silverbulletmd/silverbullet/lib/async";
+import { notFoundError } from "@silverbulletmd/silverbullet/constants";
+import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import { compile as gitIgnoreCompiler } from "gitignore-parser";
 import type { KvPrimitives } from "../data/kv_primitives.ts";
 import { EventEmitter } from "../plugos/event.ts";
@@ -16,6 +18,7 @@ import {
 import {
   DirtyQueue,
   localWriteIsEcho,
+  type RenameTransaction,
   signalFor,
   type SyncOrigin,
   shouldSkip,
@@ -96,6 +99,42 @@ export class SyncEngine extends EventEmitter<SyncEngineEvents> {
 
   requestFileSync(path: string, origin: SyncOrigin) {
     this.queue.mark(path, origin);
+  }
+
+  /**
+   * Queues one move (or an ordered batch of moves from a single drag/rename
+   * gesture) as a single transaction. The two halves of every move are synced
+   * together, in order, never as two independent path entries: two entries
+   * left a window in which the old path was already gone remotely while the
+   * new one had not arrived, so another client saw the file disappear.
+   * Ordinary saves keep going through `requestFileSync`, one path at a time.
+   */
+  async requestRename(moves: Array<{ from: string; to: string }>) {
+    // Capture the rollback snapshot now, before the local move lands: every
+    // touched path still holds its pre-move bytes, so a failed sync can put
+    // the replica back exactly as it was. Capturing at execution time would
+    // already see the old path deleted and the new one in place.
+    const touchedPaths = new Set<string>();
+    for (const move of moves) {
+      touchedPaths.add(move.from);
+      touchedPaths.add(move.to);
+    }
+    const saved: Array<{ path: string; data: Uint8Array; meta: FileMeta }> =
+      [];
+    for (const path of touchedPaths) {
+      try {
+        const { data, meta } = await this.local.readFile(path);
+        saved.push({ path, data, meta });
+      } catch (e: any) {
+        if (e.message !== notFoundError.message) {
+          throw e;
+        }
+      }
+    }
+    this.queue.markRename(
+      moves.map((move) => ({ ...move, origin: { type: "local" } })),
+      { saved },
+    );
   }
 
   requestSpaceSync() {
@@ -218,6 +257,32 @@ export class SyncEngine extends EventEmitter<SyncEngineEvents> {
             continue;
           case "fullScan":
             break drain;
+          case "rename": {
+            try {
+              const completed = await this.syncRenameTransaction(
+                taken.transaction,
+              );
+              const requeued = this.queue.finishRename(
+                taken.transaction,
+                completed,
+              );
+              // A retry stays in this drain: it owns its paths and the next
+              // attempt is ready immediately, so it must not wait for a full
+              // scan cycle. Ordinary path entries remain independent FIFO
+              // work, handled by the "path" case below.
+              if (requeued) {
+                continue;
+              }
+            } catch (e: any) {
+              console.error(
+                "Rename transaction error",
+                `#${taken.transaction.id}`,
+                e.message,
+              );
+              this.queue.finishRename(taken.transaction, false);
+            }
+            break;
+          }
           case "path": {
             const { path, origin } = taken;
             const snapEntry = this.snapshot.files.get(path);
@@ -265,6 +330,14 @@ export class SyncEngine extends EventEmitter<SyncEngineEvents> {
             }
           }
         }
+      }
+      // A transaction or path entry that landed while the scan above was
+      // running would otherwise sleep through the whole interval. If anything
+      // is queued already, begin the next cycle (and its scan) at once; an
+      // empty queue keeps the normal polling cadence via the drain's own
+      // blocking take.
+      if (this.queue.hasPending()) {
+        continue;
       }
     }
   }
@@ -319,6 +392,168 @@ export class SyncEngine extends EventEmitter<SyncEngineEvents> {
     } catch (e) {
       void this.emit("syncError", e, path);
       throw e;
+    }
+  }
+
+  /**
+   * Applies one queued rename transaction: every move is pushed to the remote
+   * as an ordered pair (new path first, old path second), so a peer listing
+   * the space never observes a moment with neither path present. If any move
+   * cannot be completed, the local replica is rolled back to the paths it had
+   * before the transaction started — a half-applied rename would otherwise
+   * leave a file only on the remote, under a name the local tree does not
+   * know. Returns whether the whole transaction landed.
+   */
+  async syncRenameTransaction(
+    transaction: RenameTransaction,
+  ): Promise<boolean> {
+    console.log(
+      "[sync]",
+      "Running rename transaction",
+      `#${transaction.id}`,
+      transaction.moves.map((move) => `${move.from} -> ${move.to}`).join(", "),
+    );
+    // The rollback snapshot was captured at request time, before the local
+    // move landed, and is reused by every retry: re-capturing after a
+    // rollback would mistake the restored old path for content worth keeping.
+    type SavedFile = { path: string; data: Uint8Array; meta: FileMeta };
+    const touchedPaths = new Set<string>();
+    for (const move of transaction.moves) {
+      touchedPaths.add(move.from);
+      touchedPaths.add(move.to);
+    }
+    const saved: SavedFile[] = transaction.rollback?.saved ?? [];
+    const savedByPath = new Map(saved.map((file) => [file.path, file]));
+    // What a rollback must end with: every `from` restored to its captured
+    // bytes, and every `to` either restored to its own pre-move content or
+    // deleted when the move created it.
+    const restoreTargets = new Map<string, SavedFile>();
+    const removeAfter = new Set<string>();
+    for (const move of transaction.moves) {
+      const source = savedByPath.get(move.from);
+      if (source) {
+        restoreTargets.set(move.from, {
+          path: move.from,
+          data: source.data,
+          meta: { ...source.meta, name: move.from },
+        });
+      }
+      const originalTo = saved.find((file) => file.path === move.to);
+      if (originalTo) {
+        restoreTargets.set(move.to, originalTo);
+      } else {
+        removeAfter.add(move.to);
+      }
+    }
+
+    const applied: Array<{ from: string; to: string }> = [];
+    try {
+      for (const move of transaction.moves) {
+        // Push from the pre-move snapshot. It is the single source of truth
+        // across attempts: the local replica's layout changes as the move
+        // and rollbacks land, but the bytes being moved never do.
+        const source = savedByPath.get(move.from);
+        if (!source) {
+          throw new Error(
+            `rename source ${move.from} is missing from the rollback snapshot`,
+          );
+        }
+
+        // 1. Publish the new path. Once this returns, every peer can read the
+        //    content under its new name.
+        await this.remote.writeFile(move.to, source.data, source.meta);
+        // 2. Only then retire the old path. Between the two, both names
+        //    resolve — a duplicate, never a disappearance.
+        try {
+          await this.remote.deleteFile(move.from);
+        } catch (e: any) {
+          if (e.message !== notFoundError.message) {
+            throw e;
+          }
+          // Already gone (e.g. a retried transaction): the end state holds.
+        }
+
+        // The transaction deliberately does not guess the remote's new
+        // timestamps: drop the old path's recorded state so the next ordinary
+        // scan treats both halves as fresh paths and records their real
+        // metadata, instead of "correcting" the move we just made.
+        this.snapshot.files.delete(move.from);
+        this.snapshot.remoteHashes.delete(move.from);
+        this.snapshot.baseHashes.delete(move.from);
+        applied.push({ from: move.from, to: move.to });
+      }
+    } catch (e: any) {
+      console.error(
+        "[sync]",
+        "Rename transaction failed, rolling back",
+        `#${transaction.id}`,
+        e.message,
+      );
+      await this.rollbackRename(
+        transaction,
+        restoreTargets,
+        removeAfter,
+      );
+      void this.emit("syncError", e);
+      return false;
+    }
+
+    for (const move of applied) {
+      void this.emit("fileSyncComplete", move.to, 1);
+      void this.emit("fileSyncComplete", move.from, 1);
+    }
+    await this.saveSnapshot(this.snapshot);
+    return true;
+  }
+
+  /**
+   * Restores the local replica to the files captured before a rename
+   * transaction started: recreates the old paths, removes new paths that did
+   * not exist before, and puts back any new-path content the transaction
+   * overwrote. Best-effort per file: one failed restore must not prevent the
+   * remaining files from being put back.
+   */
+  private async rollbackRename(
+    transaction: RenameTransaction,
+    restoreTargets: Map<
+      string,
+      { path: string; data: Uint8Array; meta: FileMeta }
+    >,
+    removeAfter: Set<string>,
+  ): Promise<void> {
+    // Deletions first: on a case-only rename (Old.md -> old.md) the two
+    // names address the same underlying entry, so restoring the old name
+    // before removing the new one would have it swept away by the delete.
+    for (const path of removeAfter) {
+      try {
+        await this.local.deleteFile(path);
+      } catch (e: any) {
+        if (e.message === notFoundError.message) {
+          continue;
+        }
+        console.error(
+          "[sync]",
+          "Rename rollback could not restore",
+          path,
+          e.message,
+        );
+      }
+    }
+    for (const original of restoreTargets.values()) {
+      try {
+        await this.local.writeFile(
+          original.path,
+          original.data,
+          original.meta,
+        );
+      } catch (e: any) {
+        console.error(
+          "[sync]",
+          "Rename rollback could not restore",
+          original.path,
+          e.message,
+        );
+      }
     }
   }
 

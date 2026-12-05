@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { DirtyQueue, type SyncOrigin, shouldSkip } from "./dirty_queue.ts";
+import {
+  DirtyQueue,
+  maxRenameAttempts,
+  type SyncOrigin,
+  shouldSkip,
+} from "./dirty_queue.ts";
 
 describe("DirtyQueue", () => {
   test("take times out when empty", async () => {
@@ -111,6 +116,120 @@ describe("DirtyQueue", () => {
     expect(await q.take(10)).toEqual({ kind: "timeout" });
     q.mark("a.md", { type: "local" });
     expect(await q.take(0)).toMatchObject({ kind: "path", path: "a.md" });
+  });
+
+  test("a rename is taken as one transaction, not two path entries", async () => {
+    const q = new DirtyQueue();
+    q.markRename([{ from: "old.md", to: "new.md" }]);
+    const taken = await q.take(0);
+    expect(taken.kind).toBe("rename");
+    if (taken.kind !== "rename") throw new Error("expected rename");
+    expect(taken.transaction.moves).toEqual([
+      { from: "old.md", to: "new.md", origin: { type: "local" } },
+    ]);
+    expect(await q.take(0)).toEqual({ kind: "timeout" });
+  });
+
+  test("a rename keeps FIFO order among ordinary saves", async () => {
+    const q = new DirtyQueue();
+    q.mark("first.md", { type: "local" });
+    const id = q.markRename([{ from: "old.md", to: "new.md" }]);
+    q.mark("second.md", { type: "local" });
+
+    expect(await q.take(0)).toMatchObject({
+      kind: "path",
+      path: "first.md",
+    });
+    const rename = await q.take(0);
+    expect(rename).toMatchObject({ kind: "rename" });
+    if (rename.kind !== "rename") throw new Error("expected rename");
+    expect(rename.transaction.id).toBe(id);
+    expect(await q.take(0)).toMatchObject({
+      kind: "path",
+      path: "second.md",
+    });
+  });
+
+  test("marks for a rename's paths are refused while it is queued", async () => {
+    const q = new DirtyQueue();
+    q.markRename([{ from: "old.md", to: "new.md" }]);
+    // The proxy sees the local write and delete as separate requests; the
+    // queue must not record either half independently.
+    q.mark("new.md", { type: "local" });
+    q.mark("old.md", { type: "local" });
+    const taken = await q.take(0);
+    expect(taken.kind).toBe("rename");
+    expect(await q.take(0)).toEqual({ kind: "timeout" });
+  });
+
+  test("a successful rename releases its paths", async () => {
+    const q = new DirtyQueue();
+    const id = q.markRename([{ from: "old.md", to: "new.md" }]);
+    const taken = await q.take(0);
+    if (taken.kind !== "rename") throw new Error("expected rename");
+    expect(q.finishRename(taken.transaction, true)).toBe(false);
+    expect(id).toBeGreaterThan(0);
+    // The paths are ordinary queue members again.
+    q.mark("new.md", { type: "local" });
+    expect(await q.take(0)).toMatchObject({
+      kind: "path",
+      path: "new.md",
+    });
+  });
+
+  test("a failed rename is retried at the front and then dropped", async () => {
+    const q = new DirtyQueue();
+    q.mark("other.md", { type: "local" });
+    q.markRename([{ from: "old.md", to: "new.md" }]);
+
+    let taken = await q.take(0);
+    expect(taken).toMatchObject({ kind: "path", path: "other.md" });
+    taken = await q.take(0);
+    if (taken.kind !== "rename") throw new Error("expected rename");
+
+    // Every failure hands the same transaction straight back.
+    for (let attempt = 1; attempt < maxRenameAttempts; attempt++) {
+      const requeued = q.finishRename(taken.transaction, false);
+      expect(requeued).toBe(attempt < maxRenameAttempts);
+      taken = await q.take(0);
+      expect(taken.kind).toBe("rename");
+      if (taken.kind !== "rename") throw new Error("expected rename");
+      expect(taken.transaction.attempt).toBe(attempt);
+    }
+    // The final failure exhausts the budget and releases the paths.
+    expect(q.finishRename(taken.transaction, false)).toBe(false);
+    q.mark("old.md", { type: "local" });
+    expect(await q.take(0)).toMatchObject({
+      kind: "path",
+      path: "old.md",
+    });
+  });
+
+  test("a multi-move transaction preserves move order", async () => {
+    const q = new DirtyQueue();
+    q.markRename([
+      { from: "a.md", to: "b.md" },
+      { from: "c.md", to: "d.md" },
+    ]);
+    const taken = await q.take(0);
+    if (taken.kind !== "rename") throw new Error("expected rename");
+    expect(taken.transaction.moves.map((m) => [m.from, m.to])).toEqual([
+      ["a.md", "b.md"],
+      ["c.md", "d.md"],
+    ]);
+  });
+
+  test("ordinary saves on unrelated paths still queue during a rename", async () => {
+    const q = new DirtyQueue();
+    q.markRename([{ from: "old.md", to: "new.md" }]);
+    // A normal save on a different file must not be swallowed by the
+    // transaction's path protection.
+    q.mark("journal.md", { type: "local" });
+    expect(await q.take(0)).toMatchObject({ kind: "rename" });
+    expect(await q.take(0)).toMatchObject({
+      kind: "path",
+      path: "journal.md",
+    });
   });
 });
 

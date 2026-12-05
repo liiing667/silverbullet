@@ -179,5 +179,29 @@ export function syncSyscalls(client: Client): SysCallMapping {
       ],
       examples: [{ code: "local changes = sync.performSpaceSync()" }],
     },
+    "sync.queueRename": {
+      callback: async (
+        _ctx,
+        moves: { from: string; to: string }[],
+      ): Promise<void> => {
+        // Fire and forget: the local move already succeeded, and the worker
+        // owns ordering, retries and rollback from here. Without a worker
+        // there is no queue to join — the next full scan converges both
+        // paths as ordinary local changes.
+        await client.postServiceWorkerMessage({
+          type: "perform-rename",
+          moves,
+        });
+      },
+      description:
+        "Queues one or more moves as a single ordered rename transaction, synced atomically (new path before old) with rollback on failure.",
+      parameters: [
+        {
+          name: "moves",
+          type: "array",
+          description: "Ordered {from, to} pairs making up the move.",
+        },
+      ],
+    },
   };
 }

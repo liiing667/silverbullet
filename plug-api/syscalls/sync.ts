@@ -55,3 +55,21 @@ export function performFileSync(
 export function performSpaceSync(): Promise<number> {
   return syscall("sync.performSpaceSync");
 }
+
+/**
+ * Queues a move (or an ordered batch of moves from one rename gesture) as a
+ * single sync transaction: each new path is pushed before its old path is
+ * removed, and a failure rolls the local replica back, so another client
+ * never sees the file in neither place. Ordinary saves keep syncing one path
+ * at a time via `performFileSync`.
+ *
+ * Call after the local move (write new path, delete old path) has completed.
+ * A no-op when the service worker is off, in which case the full scan
+ * reconciles the two paths as ordinary changes.
+ * @param moves the ordered old-path/new-path pairs
+ */
+export function queueRename(
+  moves: { from: string; to: string }[],
+): Promise<void> {
+  return syscall("sync.queueRename", moves);
+}

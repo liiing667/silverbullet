@@ -283,6 +283,10 @@ export type ServiceWorkerTargetMessage =
       remoteRevisionHash?: string;
     }
   | { type: "perform-space-sync" }
+  | {
+      type: "perform-rename";
+      moves: { from: string; to: string }[];
+    }
   | { type: "declare-divergent-base"; path: string; baseText: string }
   | { type: "realtime-status"; connected: boolean }
   | { type: "force-connection-status"; enabled: boolean }

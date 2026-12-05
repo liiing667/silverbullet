@@ -237,6 +237,20 @@ self.addEventListener("message", async (event: any) => {
       }
       break;
     }
+    case "perform-rename": {
+      if (proxyRouter.syncEngine) {
+        // One ordered transaction for the whole gesture: the queue must not
+        // see the old and new paths as two independent entries.
+        proxyRouter.syncEngine.requestRename(message.moves).catch((e) => {
+          console.error("Could not queue rename transaction", e.message);
+        });
+      } else {
+        console.warn(
+          "Ignoring perform-rename request, proxy not configured yet",
+        );
+      }
+      break;
+    }
     case "declare-divergent-base": {
       await proxyRouter.syncEngine?.declareDivergentBase(
         message.path,

@@ -27,6 +27,7 @@ import {
   markdown,
   mq,
   space,
+  sync,
 } from "@silverbulletmd/silverbullet/syscalls";
 import { findRenameConflict, shouldDeleteOldPath } from "./refactor_case.ts";
 import { spliceReference } from "./refactor_splice.ts";
@@ -263,6 +264,14 @@ export async function batchRenameFiles(
   const result = await executeRenamePlan(plan);
 
   if (result.renamed.length > 0) {
+    // Hand the whole gesture to the sync queue as one ordered transaction:
+    // the local writes/deletes already landed as separate space operations,
+    // but the remote must not process old and new paths independently (that
+    // leaves a read window in which neither name resolves). No-op without a
+    // service worker, where the full scan converges both paths instead.
+    await sync.queueRename(
+      result.renamed.map(({ from, to }) => ({ from, to })),
+    );
     // Listeners (the space tree's saved order, say) follow these file paths.
     await events.dispatchEvent("file:renamed", result.renamed);
   }

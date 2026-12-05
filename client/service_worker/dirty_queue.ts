@@ -1,4 +1,5 @@
 import { hashSHA256 } from "@silverbulletmd/silverbullet/lib/crypto";
+import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import type { SpacePrimitives } from "../spaces/space_primitives.ts";
 import type { SyncSignal } from "../spaces/sync.ts";
@@ -16,8 +17,43 @@ export type SyncOrigin =
 
 export type Taken =
   | { kind: "path"; path: string; origin: SyncOrigin }
+  | { kind: "rename"; transaction: RenameTransaction }
   | { kind: "fullScan" }
   | { kind: "timeout" };
+
+/**
+ * One ordered move inside a rename transaction: `from` disappears and `to`
+ * appears, as a single unit. Both halves share an origin because the move
+ * was one local action; the engine never queues them as two independent
+ * paths, which is what let a peer briefly read the file as deleted.
+ */
+export type RenameMove = {
+  from: string;
+  to: string;
+  origin: SyncOrigin;
+};
+
+/**
+ * A whole move (or a batch of moves from one drag/rename gesture) as one
+ * ordered transaction. `moves` is applied in order; `attempt` counts how many
+ * times the engine has picked it up, so a transaction that keeps failing is
+ * dropped after a bounded number of retries instead of pinning the queue.
+ */
+export type RenameTransaction = {
+  id: number;
+  moves: RenameMove[];
+  attempt: number;
+  /**
+   * Engine-owned rollback snapshot, captured when the move is queued (before
+   * the local half lands) and reused by every retry.
+   */
+  rollback?: {
+    saved: Array<{ path: string; data: Uint8Array; meta: FileMeta }>;
+  };
+};
+
+/** How many times a failing rename transaction is retried before it is dropped. */
+export const maxRenameAttempts = 3;
 
 function reportedRevision(origin: SyncOrigin): string | undefined {
   switch (origin.type) {
@@ -135,15 +171,26 @@ export function shouldSkip(
 
 /**
  * Single-consumer dirty-path queue: the intake for every sync trigger.
- * `pending` is the membership authority; `order` only provides FIFO.
+ * `pending` is the membership authority for ordinary path entries; `renames`
+ * holds move transactions. A single `order` array interleaves both so a
+ * transaction stays behind whatever was queued before it, while the two
+ * halves of a move can never be split into independent path entries.
  */
 export class DirtyQueue {
-  private order: string[] = [];
+  private order: Array<string | number> = [];
   private pending = new Map<string, SyncOrigin>();
+  private renames = new Map<number, RenameTransaction>();
+  private nextRenameId = 1;
   private fullScan = false;
   private waiter?: () => void;
 
   mark(path: string, origin: SyncOrigin) {
+    // A queued or in-flight transaction owns these paths: recording either
+    // half on its own would let the engine sync a deletion before the copy,
+    // re-opening the read window the transaction exists to close.
+    if (this.isRenamePath(path)) {
+      return;
+    }
     const existing = this.pending.get(path);
     if (existing === undefined) {
       this.order.push(path);
@@ -159,6 +206,86 @@ export class DirtyQueue {
     this.wake();
   }
 
+  /**
+   * Enqueues a whole move as one ordered transaction. The paths it covers are
+   * refused to ordinary `mark` calls until the transaction leaves the queue.
+   * Returns the transaction id the engine uses to settle or retry it.
+   */
+  markRename(
+    moves: Array<Omit<RenameMove, "origin"> & { origin?: SyncOrigin }>,
+    rollback?: RenameTransaction["rollback"],
+  ): number {
+    const id = this.nextRenameId++;
+    this.renames.set(id, {
+      id,
+      moves: moves.map((move) => ({
+        from: move.from,
+        to: move.to,
+        origin: move.origin ?? { type: "local" },
+      })),
+      attempt: 0,
+      rollback,
+    });
+    this.order.push(id);
+    this.wake();
+    return id;
+  }
+
+  /** Whether a path is currently covered by a queued rename transaction. */
+  isRenamePath(path: string): boolean {
+    for (const transaction of this.renames.values()) {
+      for (const move of transaction.moves) {
+        if (move.from === path || move.to === path) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether work is queued and would be handed out by a non-blocking `take`.
+   * The engine uses this after a drain to start the next cycle immediately
+   * instead of sleeping the full interval when a transaction or path entry
+   * landed while a scan was running.
+   */
+  hasPending(): boolean {
+    if (this.fullScan) {
+      return true;
+    }
+    for (const entry of this.order) {
+      if (typeof entry === "number") {
+        if (this.renames.has(entry)) {
+          return true;
+        }
+      } else if (this.pending.has(entry)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Settles a taken transaction. On success (or once the retry budget is
+   * exhausted) it leaves the queue and releases its paths; on failure it is
+   * handed back at the front, still owning its paths, because anything behind
+   * it touching those paths could not make progress anyway.
+   */
+  finishRename(transaction: RenameTransaction, succeeded: boolean): boolean {
+    const current = this.renames.get(transaction.id);
+    if (current === undefined) {
+      return false;
+    }
+    if (succeeded || current.attempt + 1 >= maxRenameAttempts) {
+      this.renames.delete(transaction.id);
+      return false;
+    }
+    current.attempt++;
+    this.order.unshift(transaction.id);
+    this.wake();
+    return true;
+  }
+
   async take(timeoutMs: number): Promise<Taken> {
     const deadline = Date.now() + timeoutMs;
     while (true) {
@@ -167,11 +294,18 @@ export class DirtyQueue {
         return { kind: "fullScan" };
       }
       while (this.order.length > 0) {
-        const path = this.order.shift()!;
-        const origin = this.pending.get(path);
+        const entry = this.order.shift()!;
+        if (typeof entry === "number") {
+          const transaction = this.renames.get(entry);
+          if (transaction !== undefined) {
+            return { kind: "rename", transaction };
+          }
+          continue;
+        }
+        const origin = this.pending.get(entry);
         if (origin !== undefined) {
-          this.pending.delete(path);
-          return { kind: "path", path, origin };
+          this.pending.delete(entry);
+          return { kind: "path", path: entry, origin };
         }
       }
       const remaining = deadline - Date.now();
