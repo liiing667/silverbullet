@@ -272,15 +272,26 @@ self.addEventListener("message", async (event: any) => {
     }
     case "list-safety": {
       const raw = (await proxyRouter.syncEngine?.listSafety()) ?? [];
-      const entries = await Promise.all(
-        raw.map(async (entry) => {
+      const entries: {
+        hash: string;
+        size: number;
+        ts: number;
+        binary: boolean;
+      }[] = [];
+      // Each entry is isolated: one corrupted (or unreadable) stale revision
+      // must not suppress the whole recovery list.
+      for (const entry of raw) {
+        try {
           const data = await proxyRouter.syncEngine?.getSafety(entry.hash);
-          return {
+          if (!data || !(data instanceof Uint8Array)) continue;
+          entries.push({
             ...entry,
-            binary: data ? decodeSafetyText(data) === null : true,
-          };
-        }),
-      );
+            binary: decodeSafetyText(data) === null,
+          });
+        } catch (e) {
+          console.warn("Could not read safety entry", entry.hash, e);
+        }
+      }
       event.source.postMessage({
         type: "safety-list",
         entries,

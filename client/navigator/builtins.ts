@@ -132,15 +132,25 @@ async function builtinRows(
   if (!view) return [];
   try {
     const objs = await view.source(ctx);
-    return objs.map((obj) => ({
-      obj,
-      primary: view.row.primary?.(obj) ?? obj.name ?? obj.ref,
-      label: view.row.label?.(obj),
-      description: view.row.description?.(obj),
-      summary: view.row.summary?.(obj),
-      decorations: view.row.decorations?.(obj),
-      cssClass: view.row.cssClass?.(obj),
-    }));
+    const rows: Row[] = [];
+    for (const obj of objs) {
+      try {
+        rows.push({
+          obj,
+          primary: view.row.primary?.(obj) ?? obj.name ?? obj.ref,
+          label: view.row.label?.(obj),
+          description: view.row.description?.(obj),
+          summary: view.row.summary?.(obj),
+          decorations: view.row.decorations?.(obj),
+          cssClass: view.row.cssClass?.(obj),
+        });
+      } catch (e) {
+        // A malformed row from an imported or older backup is quarantined:
+        // it is not drawn, but the rest of the batch still is.
+        console.warn(`navigator: quarantined a ${name} row`, e);
+      }
+    }
+    return rows;
   } catch (e: any) {
     if (e instanceof NoticeError) {
       return { notice: { title: e.message, detail: e.detail } };

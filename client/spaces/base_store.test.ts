@@ -91,6 +91,19 @@ describe("BaseStore.listSafety/getSafety", () => {
     const store = new BaseStore(new MemoryKvPrimitives());
     expect(await store.listSafety()).toEqual([]);
   });
+
+  test("listSafety quarantines a corrupt entry and keeps the rest", async () => {
+    const store = new BaseStore(new MemoryKvPrimitives());
+    const kv = (store as any).kv as MemoryKvPrimitives;
+    const good = await store.putSafety(encode("good"));
+    await kv.batchSet([
+      { key: ["$sync", "safety", "bad"], value: { data: "not bytes", ts: 1 } },
+    ]);
+
+    expect((await store.listSafety()).map((entry) => entry.hash)).toEqual([
+      good,
+    ]);
+  });
 });
 
 describe("BaseStore.putSafety/pruneSafety", () => {

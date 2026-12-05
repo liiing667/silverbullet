@@ -48,6 +48,14 @@ export class BaseStore {
     for await (const { key, value } of this.kv.query({
       prefix: safetyPrefix,
     })) {
+      if (
+        !value ||
+        !(value.data instanceof Uint8Array) ||
+        typeof value.ts !== "number" ||
+        !Number.isFinite(value.ts)
+      ) {
+        continue;
+      }
       entries.push({
         hash: key[key.length - 1],
         size: value.data.byteLength,
@@ -60,7 +68,7 @@ export class BaseStore {
 
   async getSafety(hash: string): Promise<Uint8Array | null> {
     const [value] = await this.kv.batchGet([[...safetyPrefix, hash]]);
-    return value?.data ?? null;
+    return value?.data instanceof Uint8Array ? value.data : null;
   }
 
   async pruneSafety(
@@ -72,6 +80,17 @@ export class BaseStore {
     for await (const { key, value } of this.kv.query({
       prefix: safetyPrefix,
     })) {
+      // A copied or otherwise corrupted database can contain an entry that
+      // is not one this version wrote. Skip it rather than throwing before
+      // the healthy entries can be pruned.
+      if (
+        !value ||
+        !(value.data instanceof Uint8Array) ||
+        typeof value.ts !== "number" ||
+        !Number.isFinite(value.ts)
+      ) {
+        continue;
+      }
       entries.push({ key, data: value.data, ts: value.ts });
     }
 

@@ -77,6 +77,22 @@ beforeEach(() => {
 });
 
 describe("recentChangesView", () => {
+  it("quarantines a malformed feed entry and keeps the valid rows", async () => {
+    space.getRecentChanges.mockResolvedValueOnce({
+      entries: [
+        entry({ path: "Good.md", toRev: "good" }),
+        entry({
+          path: "Bad.md",
+          toRev: "bad",
+          timestamp: Number.NaN,
+        }),
+      ],
+      more: false,
+    });
+    const rows = await recentChangesView.source(ctx);
+    expect(rows.map((row) => row.label)).toEqual(["Today", "Good"]);
+  });
+
   it("builds day folders and entry rows from the first batch", async () => {
     space.getRecentChanges.mockResolvedValueOnce({
       entries: [entry({}), entry({ path: "Notes/Ideas.md", toRev: "ccc" })],

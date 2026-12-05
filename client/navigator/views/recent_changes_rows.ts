@@ -23,17 +23,23 @@ const sameDay = (a: Date, b: Date) =>
 
 /** Day heading for a unix-seconds timestamp, in local time. */
 export function dayLabel(timestamp: number, now: Date): string {
+  if (!Number.isFinite(timestamp)) return "Unknown date";
   const d = new Date(timestamp * 1000);
+  if (Number.isNaN(d.getTime())) return "Unknown date";
   if (sameDay(d, now)) return "Today";
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (sameDay(d, yesterday)) return "Yesterday";
-  return d.toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-  });
+  try {
+    return d.toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+      ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    });
+  } catch {
+    return "Unknown date";
+  }
 }
 
 export function peopleLabel(people: string[], me?: string): string {

@@ -308,6 +308,9 @@ export type SyncEvents = {
   // A file was pulled from the secondary and is now locally present and
   // current.
   fileSynced?: (path: string) => void | Promise<void>;
+  // One path could not be synced. The rest of the cycle still runs; this is
+  // how the engine reports the quarantined path.
+  fileError?: (path: string, error: unknown) => void | Promise<void>;
 };
 
 // Implementation of this algorithm: https://unterwaditzer.net/2016/sync-algorithm.html
@@ -375,28 +378,37 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
         return aIsPlug - bIsPlug;
       });
       let filesProcessed = 0;
+      const failed: { path: string; error: unknown }[] = [];
       await processWithConcurrency(
         sortedPaths,
         async (path) => {
-          const fileOperations = await this.syncFile(
-            path,
-            primaryFileMap.get(path),
-            secondaryFileMap.get(path),
-            !nonSyncCandidates.has(path),
-            snapshot,
-            { type: "unknown" },
-          );
-          operations = operations + fileOperations;
-          filesProcessed++;
-          if (fileOperations > 0) {
-            await this.emit(
-              "syncProgress",
-              {
-                filesProcessed,
-                totalFiles: sortedPaths.length,
-              },
+          try {
+            const fileOperations = await this.syncFile(
+              path,
+              primaryFileMap.get(path),
+              secondaryFileMap.get(path),
+              !nonSyncCandidates.has(path),
               snapshot,
+              { type: "unknown" },
             );
+            operations = operations + fileOperations;
+            filesProcessed++;
+            if (fileOperations > 0) {
+              await this.emit(
+                "syncProgress",
+                {
+                  filesProcessed,
+                  totalFiles: sortedPaths.length,
+                },
+                snapshot,
+              );
+            }
+          } catch (error) {
+            // Quarantine this path for this cycle. A malformed file from an
+            // old-device backup must not stop the rest of the batch, and
+            // nothing here mutates the snapshot or local copy on failure.
+            failed.push({ path, error });
+            await this.emit("fileError", path, error);
           }
         },
         syncConcurrency,
@@ -416,6 +428,16 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
         "operations in",
         `${(Date.now() - startTime) / 1000}s`,
       );
+      if (failed.length > 0) {
+        throw new Error(
+          `Sync failed for ${failed.length} of ${sortedPaths.length} ${
+            sortedPaths.length === 1 ? "path" : "paths"
+          }: ${failed
+            .slice(0, 3)
+            .map(({ path }) => path)
+            .join(", ")}${failed.length > 3 ? "…" : ""}`,
+        );
+      }
     } finally {
       this.isSyncing = false;
       // Always persist the snapshot, even when operations === 0,
@@ -1092,7 +1114,20 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
     );
 
     if (before) {
-      await this.captureSafety(path, before, data, snapshot);
+      try {
+        await this.captureSafety(path, before, data, snapshot);
+      } catch (error) {
+        // `readFromSecondary` recorded the remote revision before the
+        // displaced local draft could be preserved. Put that back too: a
+        // snapshot claiming we hold the remote revision would arm the next
+        // automatic retry to overwrite the very draft this pull refused to.
+        if (priorRemoteHash === undefined) {
+          snapshot.remoteHashes.delete(path);
+        } else {
+          snapshot.remoteHashes.set(path, priorRemoteHash);
+        }
+        throw error;
+      }
     }
 
     // Content across the remote read, metadata against what the cycle
@@ -1168,10 +1203,7 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
     if (!baseStore) {
       return;
     }
-    if (
-      !isMergeEligible(path, local.byteLength) ||
-      bytesEqual(local, incoming)
-    ) {
+    if (bytesEqual(local, incoming)) {
       return;
     }
     if ((await hashSHA256(local)) === snapshot.baseHashes.get(path)) {
@@ -1180,7 +1212,13 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
     try {
       await baseStore.putSafety(local);
     } catch (e) {
-      console.warn("[sync]", "Could not store safety copy for", path, e);
+      // The pull may not proceed if its displaced local draft could not be
+      // preserved. The caller leaves the local copy and snapshot untouched,
+      // so the next retry sees both sides changed and reconciles instead.
+      throw new Error(
+        `Could not preserve the local copy of ${path} before pulling: ${e}`,
+        { cause: e },
+      );
     }
   }
 
@@ -1358,7 +1396,12 @@ export class SpaceSync extends EventEmitter<SyncEvents> {
       try {
         await baseStore.putSafety(proposedData);
       } catch (e) {
-        console.warn("[sync]", "Could not store safety copy for", path, e);
+        // Applying the reconciliation result would replace the only local
+        // copy of the proposal. Leave it in place for the next cycle.
+        throw new Error(
+          `Could not preserve the local copy of ${path} before reconciling: ${e}`,
+          { cause: e },
+        );
       }
     }
 

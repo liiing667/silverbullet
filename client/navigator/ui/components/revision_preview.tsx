@@ -65,9 +65,16 @@ function PreviewBody({ preview }: { preview: RevisionPreview }) {
 
   async function restore() {
     setRestoring(true);
+    let originalText: string | undefined;
     try {
+      const originalPath = await editor.getCurrentPath();
+      if (originalPath === path) originalText = await editor.getText();
       const text = await fetchContent();
       await restoreInto(path, text);
+      // Persist the restored draft before closing the panel. A reload that
+      // follows the restore must resume from the restored text rather than
+      // lose it to the open editor's autosave window.
+      await editor.save();
       await editor.flashNotification(
         fromParentRef.current
           ? `Restored ${path} as it was before ${rev!.slice(0, 8)}`
@@ -75,6 +82,18 @@ function PreviewBody({ preview }: { preview: RevisionPreview }) {
       );
       close(dock);
     } catch (e: any) {
+      // A restore that could not be persisted must leave the draft it
+      // displaced exactly as it was: the editor's automatic save retry will
+      // write whatever is in the buffer, not the revision that failed.
+      if (originalText !== undefined) {
+        try {
+          if ((await editor.getCurrentPath()) === path) {
+            await editor.setText(originalText, true);
+          }
+        } catch (restoreError) {
+          console.error("Could not restore the original draft", restoreError);
+        }
+      }
       setRestoring(false);
       await editor.flashNotification(e.message, "error");
     }

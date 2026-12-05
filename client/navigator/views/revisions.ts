@@ -82,6 +82,47 @@ export const REVISIONS_CHANGED_EVENT = "revisions:snapshot";
 const DOCK = "rhs";
 export const HISTORY_DOCKS = ["rhs", "lhs", "bhs", "modal"];
 
+/** A commit revision the server can actually read back. */
+function isRevisionHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{40}$/i.test(value);
+}
+
+/** Listing rows also accept the abbreviated hashes unit fixtures use. */
+function isRevisionId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]+$/i.test(value);
+}
+
+/** `Intl.RelativeTimeFormat` throws on anything but a finite number. A
+ * backup restored from an older device can contain a malformed row; one such
+ * row must not take the whole history panel down. */
+function isTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalCount(value: unknown): value is number | undefined {
+  return (
+    value === undefined ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+/** A row whose metadata and revision hash can be used safely by the panel
+ * and the restore path. Invalid rows are quarantined: omitted from the
+ * listing, while every valid revision in the same batch remains selectable. */
+function validRevisionEntry(entry: any): boolean {
+  return (
+    isRevisionId(entry?.rev) &&
+    isTimestamp(entry?.timestamp) &&
+    typeof entry?.author === "string" &&
+    typeof entry?.message === "string" &&
+    isOptionalCount(entry?.added) &&
+    isOptionalCount(entry?.removed) &&
+    (entry.coAuthors === undefined ||
+      (Array.isArray(entry.coAuthors) &&
+        entry.coAuthors.every((name: unknown) => typeof name === "string")))
+  );
+}
+
 type Credited = { author: string; coAuthors?: string[] };
 
 /** The commit's author followed by its co-authors, in full. */
@@ -114,18 +155,23 @@ const CHIP_LOCALE = "en-US";
 
 /** The precise timestamp behind a row's relative one -- header text, tooltips. */
 export function exactTime(timestamp: number): string {
+  if (!isTimestamp(timestamp)) return "Unknown time";
   const d = new Date(timestamp);
-  const datePart = d.toLocaleDateString(CHIP_LOCALE, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-  const timePart = d.toLocaleTimeString(CHIP_LOCALE, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-  return `${datePart} ${timePart}`;
+  try {
+    const datePart = d.toLocaleDateString(CHIP_LOCALE, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    const timePart = d.toLocaleTimeString(CHIP_LOCALE, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    return `${datePart} ${timePart}`;
+  } catch {
+    return "Unknown time";
+  }
 }
 
 function hasDiff(entry: { added?: number; removed?: number }): boolean {
@@ -141,17 +187,19 @@ function commitDecorations(entry: {
   removed?: number;
   timestamp?: number;
 }): Decoration[] | undefined {
-  if (!entry.timestamp) return undefined;
+  if (!isTimestamp(entry.timestamp)) return undefined;
   const decorations: Decoration[] = [];
   if (hasDiff(entry)) {
     decorations.push({ text: diffText(entry), position: "right" });
   }
-  decorations.push(timeChip(entry.timestamp));
+  const time = timeChip(entry.timestamp);
+  if (time) decorations.push(time);
   return decorations;
 }
 
 /** A row's relative-time chip, with the exact time as its tooltip. */
-export function timeChip(timestamp: number): Decoration {
+export function timeChip(timestamp: number): Decoration | undefined {
+  if (!isTimestamp(timestamp)) return undefined;
   return {
     text: relativeTime(timestamp, CHIP_LOCALE),
     title: exactTime(timestamp),
@@ -176,7 +224,16 @@ async function fetchPageHistoryPage(
   if (before === undefined && listing.uncommitted) {
     rows.push({ name: UNCOMMITTED, page: path });
   }
-  for (const r of listing.revisions) {
+  let cursor: string | undefined;
+  let quarantined = 0;
+  const revisions = Array.isArray(listing.revisions)
+    ? listing.revisions
+    : [];
+  for (const r of revisions) {
+    if (!validRevisionEntry(r)) {
+      quarantined++;
+      continue;
+    }
     rows.push({
       name: r.rev,
       page: path,
@@ -188,11 +245,21 @@ async function fetchPageHistoryPage(
       added: r.added,
       removed: r.removed,
     });
+    cursor = r.rev;
+  }
+  if (quarantined > 0) {
+    console.warn(
+      `Revision history for ${path}: quarantined ${quarantined} unreadable ${
+        quarantined === 1 ? "entry" : "entries"
+      }`,
+    );
   }
   return {
     items: rows,
-    more: listing.more,
-    cursor: listing.revisions.at(-1)?.rev,
+    // Without a readable revision there is no cursor to continue from. Stop
+    // paging rather than asking for the same broken page forever.
+    more: listing.more === true && cursor !== undefined,
+    cursor,
   };
 }
 
@@ -258,6 +325,12 @@ async function showRevisionPreview(
   dock = DOCK,
 ): Promise<false | undefined> {
   if (!obj.rev) return showUncommittedPreview(obj.page, focus, dock);
+  // Guards a row that reached the view from a backup or a cutting tool. It
+  // must not become a range error when the selected row is previewed.
+  if (!isRevisionHash(obj.rev)) {
+    console.warn("Revision preview skipped an unreadable revision", obj.rev);
+    return false;
+  }
   let diff: DiffLine[] | undefined;
   try {
     diff = parseDiff(await space.getRevisionDiff(obj.page, obj.rev));
@@ -273,7 +346,7 @@ async function showRevisionPreview(
   }
   const meta = [
     obj.author,
-    obj.timestamp ? exactTime(obj.timestamp) : undefined,
+    isTimestamp(obj.timestamp) ? exactTime(obj.timestamp) : undefined,
     hasDiff(obj) ? diffText(obj) : undefined,
   ]
     .filter(Boolean)
@@ -447,7 +520,14 @@ async function fetchSpaceLogPage(
       }
     }
   }
-  for (const c of log.commits) {
+  let cursor: string | undefined;
+  let quarantined = 0;
+  const commits = Array.isArray(log.commits) ? log.commits : [];
+  for (const c of commits) {
+    if (!validRevisionEntry(c) || !Array.isArray(c.files)) {
+      quarantined++;
+      continue;
+    }
     rows.push({
       name: c.rev,
       rev: c.rev,
@@ -459,6 +539,12 @@ async function fetchSpaceLogPage(
       removed: c.removed,
     });
     for (const f of c.files) {
+      if (
+        typeof f?.path !== "string" ||
+        !["added", "modified", "deleted", "renamed"].includes(f.status)
+      ) {
+        continue;
+      }
       rows.push({
         name: `${c.rev}/${f.path.replaceAll("/", PATH_SLASH)}`,
         rev: c.rev,
@@ -470,8 +556,22 @@ async function fetchSpaceLogPage(
         timestamp: c.timestamp,
       });
     }
+    cursor = c.rev;
   }
-  return { items: rows, more: log.more, cursor: log.commits.at(-1)?.rev };
+  if (quarantined > 0) {
+    console.warn(
+      `Space history: quarantined ${quarantined} unreadable ${
+        quarantined === 1 ? "commit" : "commits"
+      }`,
+    );
+  }
+  return {
+    items: rows,
+    // See `fetchPageHistoryPage`: a page with no readable commit cannot
+    // advance its cursor.
+    more: log.more === true && cursor !== undefined,
+    cursor,
+  };
 }
 
 const spaceLog = new Pager((phrase: string, before?: string) =>

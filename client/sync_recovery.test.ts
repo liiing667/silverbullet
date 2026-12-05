@@ -5,6 +5,7 @@ import {
   formatSafetyLabel,
   requestSafetyContent,
   requestSafetyList,
+  validSafetyEntry,
 } from "./sync_recovery.ts";
 
 function stubNeverRespondingServiceWorker() {
@@ -52,6 +53,28 @@ describe("formatSafetyLabel", () => {
     });
     expect(label).toBe("2026-08-19T12:00:00.000Z · 42 bytes (binary)");
   });
+
+  test("formats a bad timestamp without throwing", () => {
+    expect(
+      formatSafetyLabel({
+        hash: "abc",
+        size: 42,
+        ts: Number.NaN,
+        binary: false,
+      }),
+    ).toBe("unknown time · 42 bytes");
+  });
+});
+
+describe("validSafetyEntry", () => {
+  test("rejects malformed stale revisions", () => {
+    expect(
+      validSafetyEntry({ hash: "good", size: 1, ts: 1, binary: false }),
+    ).toBe(true);
+    expect(
+      validSafetyEntry({ hash: "bad", size: 1, ts: Number.NaN, binary: true }),
+    ).toBe(false);
+  });
 });
 
 describe("requestSafetyList/requestSafetyContent timeout", () => {
@@ -78,5 +101,36 @@ describe("requestSafetyList/requestSafetyContent timeout", () => {
     await vi.advanceTimersByTimeAsync(3000);
 
     expect(await resultPromise).toBeUndefined();
+  });
+
+  test("requestSafetyList quarantines malformed entries and returns the valid ones", async () => {
+    const listeners = new Set<(event: MessageEvent) => void>();
+    const serviceWorker = {
+      addEventListener: (_type: string, listener: (event: MessageEvent) => void) =>
+        listeners.add(listener),
+      removeEventListener: (
+        _type: string,
+        listener: (event: MessageEvent) => void,
+      ) => listeners.delete(listener),
+    };
+    vi.stubGlobal("navigator", { serviceWorker });
+    const client = {
+      postServiceWorkerMessage: vi.fn(async () => {
+        const event = {
+          data: {
+            type: "safety-list",
+            entries: [
+              { hash: "good", size: 3, ts: 1000, binary: false },
+              { hash: "bad", size: 3, ts: Number.NaN, binary: false },
+            ],
+          },
+        } as MessageEvent;
+        for (const listener of listeners) listener(event);
+      }),
+    } as unknown as Client;
+
+    expect(await requestSafetyList(client, 3000)).toEqual([
+      { hash: "good", size: 3, ts: 1000, binary: false },
+    ]);
   });
 });

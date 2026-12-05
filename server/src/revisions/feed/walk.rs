@@ -183,11 +183,13 @@ fn read_commits(
         }
     };
     let mut commits: Vec<Commit> = Vec::new();
+    let mut current_valid = false;
     let mut chunks = out.split('\0').peekable();
     while let Some(chunk) = chunks.next() {
         if let Some(header) = header_of(chunk) {
             let (parents, rest) = header.split_once('\u{1f}').unwrap_or_default();
             let Some(header) = parse_header(rest) else {
+                current_valid = false;
                 continue;
             };
             commits.push(Commit {
@@ -197,6 +199,10 @@ fn read_commits(
                 people: credited(&header.author, header.co_authors),
                 changes: Vec::new(),
             });
+            current_valid = true;
+            continue;
+        }
+        if !current_valid {
             continue;
         }
         let line = chunk.strip_prefix('\n').unwrap_or(chunk);

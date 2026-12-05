@@ -188,16 +188,23 @@ fn log_records(
 
     let mut revisions: Vec<RevisionEntry> = Vec::new();
     let mut numstat_seen = false;
+    let mut current_valid = false;
     let mut chunks = out.split('\0').peekable();
     while let Some(chunk) = chunks.next() {
         if let Some(header) = header_of(chunk) {
             if let Some(entry) = parse_entry(header) {
                 revisions.push(entry);
+                current_valid = true;
+            } else {
+                // A malformed commit header (an overflowed timestamp, a
+                // truncated object restored from a backup) is quarantined.
+                // Its paths must not be attributed to the previous commit.
+                current_valid = false;
             }
             numstat_seen = false;
             continue;
         }
-        if numstat_seen || revisions.is_empty() {
+        if !current_valid || numstat_seen || revisions.is_empty() {
             continue;
         }
         let line = chunk.strip_prefix('\n').unwrap_or(chunk);
@@ -831,12 +838,21 @@ fn space_log_records(
     // are the NULs rather than the `\x1e`s, an `\x1e` embedded in a commit
     // subject can't desync this.
     let mut commits: Vec<LogCommit> = Vec::new();
+    let mut current_valid = false;
     let mut chunks = out.split('\0').peekable();
     while let Some(chunk) = chunks.next() {
         if let Some(header) = header_of(chunk) {
             if let Some(entry) = parse_entry(header) {
                 commits.push(entry.into());
+                current_valid = true;
+            } else {
+                // See `log_records`: a malformed header is a boundary, not
+                // another batch of paths for the previous commit.
+                current_valid = false;
             }
+            continue;
+        }
+        if !current_valid {
             continue;
         }
         let Some(commit) = commits.last_mut() else {
@@ -1236,6 +1252,78 @@ mod tests {
         assert_eq!(hb.revisions.len(), 1);
         assert_eq!(hb.revisions[0].added, 1);
         assert_eq!(hb.revisions[0].removed, 0);
+    }
+
+    #[test]
+    fn a_malformed_commit_is_quarantined_without_polluting_the_previous_one() {
+        let (dir, store) = fixture();
+        let repo = store.repo_root().unwrap();
+        let head = git::run(&repo, &["rev-parse", "HEAD"], &[])
+            .unwrap()
+            .trim()
+            .to_string();
+        let branch = git::run(&repo, &["symbolic-ref", "--short", "HEAD"], &[])
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // A commit restored from an old backup with a timestamp no i64 can
+        // hold. Git still stores and walks it, but its header is unreadable.
+        let blob = git::run_bytes_with_stdin_tolerating(
+            &repo,
+            &["hash-object", "-w", "--stdin"],
+            b"bad\n".to_vec(),
+            0,
+        )
+        .unwrap();
+        let blob = String::from_utf8_lossy(&blob).trim().to_string();
+        let tree = git::run_bytes_with_stdin_tolerating(
+            &repo,
+            &["mktree"],
+            format!("100644 blob {blob}\tb.md\n").into_bytes(),
+            0,
+        )
+        .unwrap();
+        let tree = String::from_utf8_lossy(&tree).trim().to_string();
+        let commit = format!(
+            "tree {tree}\nparent {head}\nauthor Broken <broken@x> 99999999999999999999 +0000\ncommitter Broken <broken@x> 99999999999999999999 +0000\n\nbad backup commit\n"
+        );
+        let bad = git::run_bytes_with_stdin_tolerating(
+            &repo,
+            &[
+                "hash-object",
+                "--literally",
+                "-t",
+                "commit",
+                "-w",
+                "--stdin",
+            ],
+            commit.into_bytes(),
+            0,
+        )
+        .unwrap();
+        let bad = String::from_utf8_lossy(&bad).trim().to_string();
+        git::run(
+            &repo,
+            &["update-ref", &format!("refs/heads/{branch}"), &bad],
+            &[],
+        )
+        .unwrap();
+        git::run(&repo, &["read-tree", &bad], &[]).unwrap();
+        // A readable commit on top makes the malformed one sit in the middle
+        // of the log, where its raw records would otherwise be attributed to
+        // the newest readable commit.
+        std::fs::write(dir.path().join("c.md"), b"c").unwrap();
+        store
+            .commit_batch("Carol", "carol@x", "add c", &["c.md".into()])
+            .unwrap();
+
+        let log = space_log(&store, None, 50, None).unwrap();
+        assert_eq!(log.commits.len(), 3, "the malformed commit is quarantined");
+        assert_eq!(log.commits[0].message, "add c");
+        assert_eq!(log.commits[0].files.len(), 1);
+        assert_eq!(log.commits[0].files[0].path, "c.md");
+        assert_eq!(log.commits[0].files[0].status, "added");
     }
 
     /// `old.md` committed, then renamed to `new.md` with its bytes left

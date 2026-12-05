@@ -19,6 +19,7 @@ const space = {
   getGitConflicts: vi.fn(),
   resolveGitConflict: vi.fn(),
   getSpaceLog: vi.fn<(before?: string, q?: string) => Promise<SpaceLog>>(),
+  listRevisions: vi.fn(),
   getRevisionDiff: vi.fn(),
   getRevision: vi.fn(),
 };
@@ -31,8 +32,15 @@ vi.mock("@silverbulletmd/silverbullet/syscalls", () => ({
   system,
 }));
 
-const { spaceLogView, requestGitSync, gitConflictsView, gitStatusView } =
-  await import("./revisions.ts");
+const {
+  exactTime,
+  pageHistoryView,
+  spaceLogView,
+  requestGitSync,
+  timeChip,
+  gitConflictsView,
+  gitStatusView,
+} = await import("./revisions.ts");
 
 function log(over: Partial<SpaceLog>): SpaceLog {
   return {
@@ -46,6 +54,43 @@ function log(over: Partial<SpaceLog>): SpaceLog {
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+test("a malformed revision is quarantined without hiding selectable rows", async () => {
+  editor.getCurrentPath.mockResolvedValueOnce("note.md");
+  space.listRevisions.mockResolvedValueOnce({
+    mode: "managed",
+    uncommitted: false,
+    more: false,
+    revisions: [
+      {
+        rev: "b".repeat(40),
+        timestamp: 2000,
+        author: "alice",
+        message: "good",
+      },
+      {
+        rev: "not-a-revision",
+        timestamp: "not-a-time",
+        author: "bad",
+        message: "bad",
+      },
+      {
+        rev: "c".repeat(40),
+        timestamp: 1000,
+        author: "bob",
+        message: "older",
+      },
+    ],
+  });
+
+  const rows = await pageHistoryView.source({ phrase: "" } as any);
+  expect(rows.map((row) => row.rev)).toEqual(["b".repeat(40), "c".repeat(40)]);
+});
+
+test("bad timestamps do not throw while formatting a history row", () => {
+  expect(timeChip(Number.NaN)).toBeUndefined();
+  expect(exactTime(Number.NaN)).toBe("Unknown time");
 });
 
 test("shows nothing extra above the commit list when sync is idle", async () => {

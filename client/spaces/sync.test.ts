@@ -216,6 +216,44 @@ async function doSync(
 }
 
 describe("Sync with no filtering", () => {
+  test("one unreadable path is quarantined and the rest of the batch still syncs", async () => {
+    const primary = new DataStoreSpacePrimitives(new MemoryKvPrimitives());
+    const secondary = new DataStoreSpacePrimitives(new MemoryKvPrimitives());
+    await primary.writeFile("good.md", encode("good"));
+    await primary.writeFile("bad.md", encode("bad"));
+    const guardedPrimary = new Proxy(primary, {
+      get(target, property, receiver) {
+        if (property === "readFile") {
+          return async (path: string) => {
+            if (path === "bad.md") throw new Error("unreadable backup entry");
+            return target.readFile(path);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const sync = new SpaceSync(guardedPrimary, secondary, {
+      conflictResolver: SpaceSync.primaryConflictResolver,
+      isSyncCandidate: () => true,
+    });
+    const snapshot = new SyncSnapshot();
+    const failed: string[] = [];
+    sync.on({
+      syncProgress: () => {},
+      fileError: (path) => {
+        failed.push(path);
+      },
+    });
+
+    await expect(sync.syncFiles(snapshot)).rejects.toThrow(
+      "Sync failed for 1 of 2 paths",
+    );
+    expect(failed).toEqual(["bad.md"]);
+    expect(decode((await secondary.readFile("good.md")).data)).toBe("good");
+    await expect(secondary.readFile("bad.md")).rejects.toThrow();
+  });
+
   test("bidirectional create, update, delete, conflict", async () => {
     const { primary, secondary, snapshot, sync } = createSyncSetup();
 
@@ -1946,6 +1984,35 @@ describe("Pull adoption safety", () => {
       await hashSHA256(encode("unrecorded local work")),
     );
     expect(safety && decode(safety)).toBe("unrecorded local work");
+  });
+
+  test("a pull is abandoned when the local draft cannot be preserved", async () => {
+    const { primary, secondary, snapshot, sync, baseStore } =
+      createReconcileSyncSetup();
+
+    await primary.writeFile("doc.md", encode("v1"));
+    await doSync(sync, snapshot);
+    const localMeta = await primary.writeFile(
+      "doc.md",
+      encode("unsynced local draft"),
+    );
+    snapshot.files.set("doc.md", [
+      localMeta.lastModified,
+      snapshot.files.get("doc.md")![1],
+    ]);
+    snapshot.remoteHashes.clear();
+    await secondary.inner.writeFile("doc.md", encode("remote v2"));
+    baseStore.putSafety = async () => {
+      throw new Error("storage full");
+    };
+
+    await expect(sync.syncSingleFile("doc.md", snapshot)).rejects.toThrow(
+      "Could not preserve the local copy of doc.md before pulling",
+    );
+    expect(decode((await primary.readFile("doc.md")).data)).toBe(
+      "unsynced local draft",
+    );
+    expect(snapshot.remoteHashes.has("doc.md")).toBe(false);
   });
 
   // The same drift against a revision-reporting remote: the local copy no

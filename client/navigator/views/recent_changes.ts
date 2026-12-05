@@ -70,12 +70,56 @@ async function fetchBatch(
 
 const feed = new Pager(fetchBatch);
 
+/** A feed row the client can render and open safely. A single entry from
+ * an old-device backup may have a malformed timestamp or path; quarantining
+ * it must not hide the rest of the batch. */
+function validFeedEntry(entry: any): entry is FeedEntry {
+  const finite = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value);
+  return (
+    entry !== null &&
+    typeof entry === "object" &&
+    ["edit", "delete", "rename"].includes(entry.kind) &&
+    typeof entry.path === "string" &&
+    typeof entry.fromRev === "string" &&
+    typeof entry.toRev === "string" &&
+    finite(entry.timestamp) &&
+    finite(entry.firstTimestamp) &&
+    typeof entry.saves === "number" &&
+    Number.isFinite(entry.saves) &&
+    Array.isArray(entry.people) &&
+    entry.people.every((name: unknown) => typeof name === "string") &&
+    finite(entry.added) &&
+    finite(entry.removed) &&
+    typeof entry.isNew === "boolean" &&
+    Array.isArray(entry.headings) &&
+    entry.headings.every((heading: unknown) => typeof heading === "string") &&
+    typeof entry.moreHeadings === "number" &&
+    Number.isFinite(entry.moreHeadings) &&
+    Array.isArray(entry.excerpt) &&
+    entry.excerpt.every((line: unknown) => typeof line === "string")
+  );
+}
+
 async function feedRows(): Promise<ChangeRow[]> {
   const { items, more } = await feed.list("");
   // A batch can come back empty while older ones follow, so only an empty
   // list with nothing left to load means there is no history.
   if (items.length === 0 && !more) throw new NoticeError("No history yet");
-  return toRows(items, more, new Date(), await currentAccount());
+  let quarantined = 0;
+  const valid = items.filter((entry) => {
+    const ok = validFeedEntry(entry);
+    if (!ok) quarantined++;
+    return ok;
+  });
+  if (quarantined > 0) {
+    console.warn(
+      `Recent changes: quarantined ${quarantined} unreadable ${
+        quarantined === 1 ? "entry" : "entries"
+      }`,
+    );
+  }
+  return toRows(valid, more, new Date(), await currentAccount());
 }
 
 /** `+a −r`, leaving out a zero side; nothing for a delete or a rename (the
@@ -95,11 +139,13 @@ function changeText(entry: FeedEntry): string | undefined {
 function decorations(row: ChangeRow): Decoration[] | undefined {
   const entry = row.entry;
   if (!entry) return undefined;
-  const chips: Decoration[] = [timeChip(entry.timestamp * 1000)];
+  const chips: Decoration[] = [];
+  const time = timeChip(entry.timestamp * 1000);
+  if (time) chips.push(time);
   if (row.peopleText) chips.push({ text: row.peopleText, position: "right" });
   const change = changeText(entry);
   if (change) chips.push({ text: change, position: "right" });
-  return chips;
+  return chips.length > 0 ? chips : undefined;
 }
 
 function icon(row: ChangeRow): string {
