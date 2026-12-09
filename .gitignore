@@ -36,3 +36,9 @@ AGENTS.md
 # Rust workspace build artifacts (Cargo.lock is intentionally tracked — this
 # workspace produces binaries)
 /target
+
+# Local package-manager work dirs used when bootstrapping dependencies
+/.pnpm-store/
+/.xdg-runtime/
+/.install*.log
+/.install-loop.sh

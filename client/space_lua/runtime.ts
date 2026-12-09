@@ -7,6 +7,7 @@ import { isPromise, rpAll } from "./rp.ts";
 import { isNegativeZero, isTaggedFloat } from "./numeric.ts";
 import { isSqlNull } from "./sliq_null.ts";
 import { luaFormat } from "./stdlib/format.ts";
+import { LuaCoroutine, type CoroutineRuntime } from "./coroutine.ts";
 import type {
   LuaFunctionDocumentation,
   LuaFunctionInfo,
@@ -86,7 +87,7 @@ export function ctxOrNull(sf?: LuaStackFrame): ASTCtx | null {
 }
 
 // Reuse a single empty context to avoid allocating `{}` in hot paths
-const EMPTY_CTX = {} as ASTCtx;
+export const EMPTY_CTX = {} as ASTCtx;
 
 const MAX_TAG_LOOP = 200;
 
@@ -100,6 +101,8 @@ type LuaThreadState = {
   pageScope?: PageScopeFrame;
   // Told what the evaluation's reads depend on (render evaluations only)
   track?: Tracker;
+  // Coroutine currently driving this thread and its suspension bookkeeping
+  coroutine?: CoroutineRuntime;
 };
 
 /** What `pageVars.get` and `pageVars.all` need from the evaluation calling them. */
@@ -143,6 +146,10 @@ export function luaTypeName(val: any): LuaType {
   }
   if (ty === "object" && (val as any).constructor === Object) {
     return "table";
+  }
+
+  if (val instanceof LuaCoroutine) {
+    return "thread";
   }
 
   return "userdata";
@@ -1604,6 +1611,9 @@ export function luaTypeOf(val: any): LuaType | Promise<LuaType> {
   }
   if (typeof val === "object" && (val as any).constructor === Object) {
     return "table";
+  }
+  if (val instanceof LuaCoroutine) {
+    return "thread";
   }
   return "userdata";
 }

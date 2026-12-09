@@ -38,6 +38,8 @@ import { luaToNumberDetailed } from "./tonumber.ts";
 import { luaLoad } from "./stdlib/load.ts";
 import { cryptoApi } from "./stdlib/crypto.ts";
 import { netApi } from "./stdlib/net.ts";
+import { coroutineApi } from "./coroutine.ts";
+import { streamApi } from "./stream_query.ts";
 import { isTaggedFloat, makeLuaFloat } from "./numeric.ts";
 import { isPromise } from "./rp.ts";
 import { isSqlNull } from "./sliq_null.ts";
@@ -742,6 +744,8 @@ export function luaBuildStandardEnv() {
   env.set("load", loadFunction);
   env.set("string", stringApi);
   env.set("table", tableApi);
+  env.set("coroutine", coroutineApi());
+  env.set("stream", streamApi());
   env.set("os", osApi);
   env.set("js", jsApi);
   env.set("dom", domApi());

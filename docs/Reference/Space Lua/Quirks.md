@@ -8,9 +8,24 @@ A few notable [[Reference/Space Lua]] quirks.
 # Lua implementation notes
 Space Lua is intended to be a more or less complete implementation of [Lua 5.4](https://www.lua.org/manual/5.4/). However, a few features are (still) missing:
 
-* coroutines (not planned, not useful in the SilverBullet context)
 * _ENV (planned)
 * Hexadecimal numeric constants with a fractional part, or binary exponents (not supported by JavaScript number parser either)
+
+# Coroutines
+`coroutine.create`, `resume`, `yield`, `wrap`, `status`, `running`, `close`
+and `isyieldable` are supported. Because the interpreter is fully async, a
+coroutine can yield from inside nested Lua functions, loops and queries while
+awaited calls (such as paged `space.readPage` reads) are in flight: every
+frame above the yield simply awaits the parked coroutine, so locals,
+closures and multiple return values stay intact across the suspension.
+
+The `stream` namespace complements coroutines for incremental results:
+`stream.create()` returns a stream whose `yield(...)` confirms rows,
+`finish()` marks completion and `fail(error)` records a failure while keeping
+the rows already confirmed. `stream.iterator(producer)` wraps a producer that
+awaits paged reads and emits rows into an async iterator usable by a generic
+`for`. A stream or query that errors mid-way never presents its partial rows
+as a complete result.
 
 
 # Conversion of Strings to Numbers

@@ -71,6 +71,41 @@ Table manipulation functions, plus non-standard extensions:
 
 Full reference: [[API/table]]
 
+# coroutine
+Lua 5.4 coroutines. Because the interpreter is fully asynchronous, a
+coroutine can yield from inside nested function calls and loops while awaited
+operations (such as paged page reads) are in flight; locals, closures and
+multiple return values stay intact across every suspension.
+
+* `coroutine.create(fn)`: Returns a suspended `thread`
+* `coroutine.resume(co, ...)`: Starts or continues `co`, returning `true` plus the yielded/returned values, or `false` plus an error message
+* `coroutine.yield(...)`: Pauses the running coroutine; the next `resume` provides this call's results
+* `coroutine.wrap(fn)`: Like `create`, but returns a function that raises body errors
+* `coroutine.status(co)`: `suspended`, `running`, `normal` or `dead`
+* `coroutine.running()`, `coroutine.close(co)`, `coroutine.isyieldable()`
+
+See [[Reference/Space Lua/Quirks]] for the suspension model.
+
+# stream
+Incremental results that pair with coroutines for paged, long-running reads.
+Rows confirmed before a mid-stream failure are retained and the failure is
+surfaced explicitly, so a partial result is never exported as a complete one.
+
+* `stream.create()`: A stream table with `yield(...)`, `finish()`, `fail(error)`, `next()`, `iterator()`, `isDone()` and `error()`
+* `stream.iterator(producer)`: Builds an async iterator from a function that receives `emit(row, ...)` and may await reads between emits
+
+```space-lua
+local nextRow = stream.iterator(function(emit)
+  for batch = 1, 100 do
+    local rows = readBatch(batch)  -- an async paged read
+    for i = 1, #rows do emit(rows[i]) end
+  end
+end)
+for row in nextRow do
+  -- each confirmed row is available as soon as its page arrives
+end
+```
+
 # math
 Standard Lua math functions (`abs`, `ceil`, `floor`, `max`, `min`, `sqrt`, `sin`, `cos`, trigonometric functions, etc.) plus:
 
