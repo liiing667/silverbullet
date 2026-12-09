@@ -40,6 +40,35 @@ Returns a block widget (`widget.htmlBlock(...)`). Options:
 | `readOnly` | `true` disables dragging, resizing, schedule shifts, Unschedule, `onAdd`, and `requireMode = "rw"` actions |
 | `stateKey` | persists active `view` on this device across reloads and keeps `anchorDate` and `undatedOpen` for the session |
 
+## Recurring notes
+
+A dated note may carry a `recurrence` table:
+
+```lua
+recurrence = {
+  freq = "weekly", -- or "monthly"
+  interval = 1,    -- optional, defaults to 1
+  byWeekday = { 1 }, -- weekly: 0=Sunday ... 6=Saturday; defaults to the anchor weekday
+  byMonthDay = -1,   -- monthly: 1..31 or -31..-1 (last day; short months clamp)
+  timeZone = "Asia/Shanghai", -- IANA zone used for local dates/times
+  until = "2099-12-31", -- optional end date, or count = 52
+}
+```
+
+The calendar expands only the month/week/day currently visible, so an open-ended weekly series through 2099 does not create thousands of entries up front. Dates and times are interpreted in `recurrence.timeZone`; the browser's own zone only affects how saved offset timestamps are rendered by generic date controls.
+
+Per-occurrence changes are stored separately in `recurrenceExceptions`:
+
+```lua
+recurrenceExceptions = {
+  { date = "2026-03-09", action = "skip" },
+  { date = "2026-03-16", action = "move", start = "2026-03-17T10:30:00-04:00",
+    ["end"] = "2026-03-17T11:30:00-04:00" },
+}
+```
+
+Dragging or resizing one rendered occurrence writes a `move` exception (or a `skip` from its card menu), leaving `recurrence` and the note's original start/end attributes untouched. The card menu also provides explicit whole-series shifts, which write the original date attributes. Opening the note therefore shows whether a change belongs to the rule (`recurrence`/original dates) or to one occurrence (`recurrenceExceptions`).
+
 # Implementation
 ```space-lua
 -- priority: 20

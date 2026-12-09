@@ -1117,3 +1117,33 @@
     font-size: 0.7em;
   }
 }
+
+// Recurring series and single-occurrence exception markers
+.sb-cal-recurrence-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: var(--ui-radius-sm);
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.82;
+}
+
+.sb-cal-recurrence-series {
+  color: var(--ui-accent-text-color);
+  background: var(--ui-accent-surface-color);
+}
+
+.sb-cal-recurrence-exception {
+  color: var(--tone-warning-color, #b45309);
+  background: color-mix(in srgb, var(--tone-warning-color, #b45309) 14%, transparent);
+}
+
+.sb-cal-recurrence-occurrence[data-recurrence-exception="skip"] {
+  opacity: 0.55;
+  text-decoration: line-through;
+}

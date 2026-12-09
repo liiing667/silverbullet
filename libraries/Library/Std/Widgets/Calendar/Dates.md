@@ -349,6 +349,9 @@ local function resolveEntries(items, sharedTag, opts, overlayView)
     local entry = {
       entryKey = uniqueItemId(itemKey) .. "\n" .. tostring(cand.attr or ""),
       item = item,
+      -- The overlay view includes optimistic exception writes; `item` stays the
+      -- original query row and is still the object passed to object.update.
+      shown = shown,
       itemKey = itemKey,
       itemTag = tag,
       startAttr = cand.attr,
@@ -359,6 +362,11 @@ local function resolveEntries(items, sharedTag, opts, overlayView)
       endEditable = endEditable,
       attrLabel = cand.label or (startSchema and startSchema.title) or cand.attr or "",
     }
+    if type(shown.recurrence) == "table" then
+      entry.hasRecurrence = true
+      entry.recurrenceRaw = shown.recurrence
+      entry.recurrenceExceptionsRaw = shown.recurrenceExceptions
+    end
     if model.isEmpty(raw) then return entry end
     local startParsed = date.parse(raw)
     if not startParsed then

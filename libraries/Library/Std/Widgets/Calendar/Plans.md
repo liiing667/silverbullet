@@ -51,6 +51,9 @@ local function shiftChanges(entry, deltaDays)
 end
 
 local function planMonthDrop(entry, targetDay)
+  if entry and entry.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceDrop(entry, targetDay)
+  end
   if not entry or not entry.startEditable or not entry.startAttr or not entry.startParsed then
     return {}
   end
@@ -60,6 +63,9 @@ local function planMonthDrop(entry, targetDay)
 end
 
 local function planWeekAllDayDrop(entry, targetDay)
+  if entry and entry.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceAllDayDrop(entry, targetDay)
+  end
   if not entry or not entry.startEditable or not entry.startAttr or not entry.startParsed then
     return nil, "Cannot reschedule read-only start date"
   end
@@ -96,6 +102,9 @@ local function planWeekAllDayDrop(entry, targetDay)
 end
 
 local function planWeekSlotDrop(entryOrUndated, targetDay, startMinutes)
+  if entryOrUndated and entryOrUndated.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceWeekSlotDrop(entryOrUndated, targetDay, startMinutes)
+  end
   if not entryOrUndated or not entryOrUndated.startEditable then return {} end
   local startAttr = entryOrUndated.startAttr
   if not startAttr then return {} end
@@ -170,6 +179,9 @@ local function resizedEnd(entry, minutes)
 end
 
 local function planResize(entry, newEndMinutes)
+  if entry and entry.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceResize(entry, newEndMinutes)
+  end
   if not entry or entry.isAllDay or not entry.endEditable or not entry.endAttr then
     return {}
   end
@@ -183,6 +195,9 @@ local function planResize(entry, newEndMinutes)
 end
 
 local function planResizeStart(entry, newStartMinutes)
+  if entry and entry.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceResizeStart(entry, newStartMinutes)
+  end
   if not entry or entry.isAllDay or not entry.startEditable or not entry.startAttr or not entry.startParsed then
     return {}
   end
@@ -237,6 +252,9 @@ local function clampDaySpanDateTimeStart(entry, targetDay)
 end
 
 local function planDaySpanResize(entry, edge, targetDay)
+  if entry and entry.recurrenceOccurrence and calendarKit.recurrence then
+    return calendarKit.recurrence.planOccurrenceDaySpanResize(entry, edge, targetDay)
+  end
   if not entry or not entry.startAttr or not entry.endAttr or not entry.startParsed then
     return {}
   end

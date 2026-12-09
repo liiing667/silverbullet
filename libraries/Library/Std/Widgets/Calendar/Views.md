@@ -50,6 +50,43 @@ local function buildCardMenu(ctx, entry)
           ctx.commit(item, calendarKit.plans.planUndatedDayDrop(entry, labels.today()))
         end,
       }
+    elseif hasSchedule and entry.recurrenceOccurrence then
+      -- A rendered recurrence card is one occurrence. Drag/resize also writes
+      -- a single-occurrence exception; these explicit actions make that scope
+      -- visible and provide the same operations without a drag gesture.
+      list[#list + 1] = {
+        label = "Skip this occurrence",
+        danger = true,
+        destructive = true,
+        render = dataKit.actions.withIcon("Skip this occurrence", "calendar-off"),
+        onSelect = function()
+          ctx.commit(item, calendarKit.recurrence.planSkipOccurrence(entry))
+        end,
+      }
+
+      local function addOccurrenceShift(label, days)
+        list[#list + 1] = {
+          label = label,
+          render = dataKit.actions.withIcon(label, "calendar-arrow-up"),
+          onSelect = function()
+            ctx.commit(item, calendarKit.recurrence.planOccurrenceShift(entry, days))
+          end,
+        }
+      end
+      addOccurrenceShift("Modify only this occurrence +1 day", 1)
+      addOccurrenceShift("Modify only this occurrence +1 week", 7)
+
+      local function addSeriesShift(label, days)
+        list[#list + 1] = {
+          label = label,
+          render = dataKit.actions.withIcon(label, "calendar-arrow-up"),
+          onSelect = function()
+            ctx.commit(item, calendarKit.recurrence.planGroupShift(entry, days))
+          end,
+        }
+      end
+      addSeriesShift("Change whole series +1 day", 1)
+      addSeriesShift("Change whole series +1 week", 7)
     elseif hasSchedule then
       local startParsed = date.parse(curShown[entry.startAttr]) or entry.startParsed
       local endParsed = entry.endAttr and curShown[entry.endAttr] ~= nil and date.parse(curShown[entry.endAttr])
@@ -213,6 +250,22 @@ end
 -- One event card. `shape` is `{ class = { ... }, style?, timeTip?, resize?, seg? }`:
 -- `resize = "day"` adds day handles (pills and span bars, `seg` saying where
 -- a bar continues), `"time"` the handles and head of a Week time block
+local function recurrenceBadge(entry)
+  if not entry or not entry.recurrenceOccurrence then return false end
+  local isException = entry.exception ~= nil
+  local label = isException and "Modified only this occurrence" or "Repeats on a schedule"
+  local glyph = isException and "◦" or "↻"
+  return dom.span {
+    class = {
+      "sb-cal-recurrence-badge",
+      isException and "sb-cal-recurrence-exception" or "sb-cal-recurrence-series",
+    },
+    title = label,
+    ["aria-label"] = label,
+    dom.text(glyph),
+  }
+end
+
 local function card(ctx, entry, shape)
   local shown = ctx.overlay.view(entry.item)
   local seg = shape.seg or {}
@@ -240,11 +293,12 @@ local function card(ctx, entry, shape)
       indicator,
       dom.div { class = "sb-cal-block-title", titleNode },
       badge,
+      recurrenceBadge(entry),
       menuWrapEl,
     }
   else
     -- false, not nil: a nil would end the list
-    body = { indicator or false, titleNode, badge or false, menuWrapEl or false }
+    body = { indicator or false, titleNode, badge or false, recurrenceBadge(entry), menuWrapEl or false }
   end
 
   local style = shape.style or {}
@@ -268,6 +322,17 @@ local function card(ctx, entry, shape)
     body,
     endHandle,
   }
+  if entry.recurrenceOccurrence then
+    el.classList.add("sb-cal-recurrence-occurrence")
+    el.setAttribute("data-recurrence-date", tostring(entry.occurrenceDate or ""))
+    el.setAttribute("data-recurrence-zone", tostring(entry.recurrenceZone or ""))
+    if entry.exception then
+      el.setAttribute("data-recurrence-exception", tostring(entry.exception.action or "move"))
+    else
+      el.setAttribute("data-recurrence-scope", "series")
+    end
+  end
+
   bindEventInteractions(ctx, entry, el, shown, menuEl)
   ctx.dragCtrl.attachEvent(entry, el, handleEl, handleEl and function(on)
     dataKit.actions.showDraggable(handleEl, on)
@@ -355,6 +420,7 @@ end
 local function renderMonth(ctx, resolved, grid)
   local today = labels.today()
   local weekNodes = {}
+  resolved = calendarKit.recurrence.materializeView(resolved, grid)
 
   for w = 1, #grid.weeks do
     local weekDays = grid.weeks[w].days
@@ -479,6 +545,7 @@ local function renderWeek(ctx, resolved, grid)
   local today = labels.today()
   local numDays = #grid.days
   local isDayView = numDays == 1
+  resolved = calendarKit.recurrence.materializeView(resolved, grid)
 
   local dayHeads = {}
   for i = 1, numDays do

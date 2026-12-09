@@ -20,6 +20,7 @@ local function monthGrid(anchorYmd, weekStart)
   local numWeeks = math.ceil((date.diffDays(first.date, cursor) + numDays) / 7)
 
   local weeks = {}
+  local allDays = {}
   for w = 1, numWeeks do
     local days = {}
     for d = 1, 7 do
@@ -29,6 +30,7 @@ local function monthGrid(anchorYmd, weekStart)
         day = c.day,
         inMonth = (c.year == y and c.month == m),
       }
+      allDays[#allDays + 1] = days[d]
       cursor = date.add(cursor, { days = 1 })
     end
     weeks[w] = { days = days }
@@ -39,6 +41,7 @@ local function monthGrid(anchorYmd, weekStart)
     month = m,
     label = labels.MONTH_NAMES[m] .. " " .. tostring(y),
     weeks = weeks,
+    days = allDays,
   }
 end
 
