@@ -1,6 +1,7 @@
 An attempt at documenting the changes/new features introduced in each release.
 
 ## Edge
+* **Continuous Lua cells:** `page-lua`, `lua-cell` and `lua-unit` blocks now keep confirmed results, cell state and values next to their code. Editing a cell updates only it and its dependents; independent confirmed cells keep their result and do not repeat side effects. Failed external reads replace the affected result with an explicit error state. See [[Reference/Concepts/Continuous Lua Cells]].
 * New command **Revision: Recent Changes** (`Ctrl-Alt-u`, `Ctrl-Alt-h` on Mac) lists recently changed pages with the headings touched and what was added, folding edits made within an hour into one entry ([[Features/Revisions#Recent changes]]).
 * Schema support:
   * Enum values can now be styled: give each value an `icon`, `color`, `label` or `cssClass`.

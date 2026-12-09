@@ -1601,3 +1601,30 @@ div:not(.cm-focused).cm-fat-cursor {
   display: table;
   margin: 0 0 0.3em;
 }
+
+/* Continuous Lua cells: persisted result markers stay hidden while their
+   confirmed/pending/failed state remains visible when the page is reopened. */
+.sb-cell-status {
+  display: inline-block;
+  border-radius: 4px;
+  padding: 0 0.35em;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: var(--ui-label-color);
+  background: var(--ui-surface-section-background-color);
+  border: 1px solid var(--ui-surface-border-color);
+}
+
+.sb-cell-status-pending {
+  color: var(--tone-warning);
+}
+
+.sb-cell-status-failed {
+  color: var(--tone-danger);
+}
+
+.sb-cell-result-end {
+  color: var(--ui-label-color);
+  font-size: 0.72em;
+  font-style: italic;
+}

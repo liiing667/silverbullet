@@ -14,6 +14,7 @@ The building blocks of a SilverBullet space: what it is made of, how its content
 * [[Reference/Concepts/Metadata]], [[Reference/Concepts/Frontmatter]], [[Reference/Concepts/Attribute]] and [[Reference/Concepts/YAML]] — describing pages and objects.
 * [[Reference/Tag]] and [[Reference/Concepts/Schema]] — categories for objects and rules for their fields.
 * [[Reference/Concepts/When Results Update]] and [[Reference/Concepts/Baked Sections]] — when live results refresh, and storing them in the page.
+* [[Reference/Concepts/Continuous Lua Cells]] — stateful `page-lua` units with incremental dependency updates and persisted confirmed results.
 
 # People and references
 * [[Reference/Concepts/Identity]], [[Reference/Concepts/At-Mention]] and [[Reference/Concepts/Recipient]] — addressing and crediting people.

@@ -38,6 +38,8 @@ import {
   renderResultToCleanMarkdown,
 } from "../space_lua/render_lua_markdown.ts";
 import { evaluateForRender } from "../space_lua/render_widget.ts";
+import { getContinuousCellEnv } from "../space_lua/continuous_cells.ts";
+import { LuaEnv } from "../space_lua/runtime.ts";
 import type { SpaceLuaEnvironment } from "../space_lua.ts";
 import {
   type CustomSyntaxHtmlRenderer,
@@ -225,7 +227,25 @@ function childContext(ctx: RenderContext): RenderContext {
 async function pageScopeOf(ctx: RenderContext): Promise<PageScope | null> {
   const scope = await ctx.host.pageScopes.tryGet(ctx.sourcePage);
   if (scope) ctx.track?.(pageScopeChangedEvent(ctx.sourcePage));
-  return scope;
+  // A page without `${name = …}` definitions can still define globals in
+  // continuous `page-lua` cells. Those are visible to its other `${…}`s.
+  const cellEnv = getContinuousCellEnv(ctx.sourcePage);
+  if (scope) {
+    if (!cellEnv) return scope;
+    const env = new LuaEnv(cellEnv);
+    for (const [name, value] of scope.env.variables) {
+      env.setLocal(name, value);
+    }
+    return { ...scope, env };
+  }
+  if (!cellEnv) return null;
+  return {
+    key: `continuous:${ctx.sourcePage}`,
+    env: cellEnv,
+    assignments: new Map(),
+    firstError: null,
+    deps: new Set(),
+  };
 }
 
 export function evalDirective(

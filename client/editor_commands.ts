@@ -56,6 +56,7 @@ import {
   unbakeSectionAtCursor,
   updateBakedSections,
 } from "./baked_sections/bake.ts";
+import { refreshContinuousCells } from "./space_lua/continuous_cells_editor.ts";
 import type { Client } from "./client.ts";
 import { reloadAllWidgets } from "./codemirror/widgets/code_widget.ts";
 import {
@@ -673,6 +674,14 @@ export function registerEditorCommands(
     requireEditor: "page",
     run: async () => {
       await updateBakedSections(client);
+    },
+  });
+  hook.registerCommand({
+    name: "Continuous Cells: Update",
+    requireMode: "rw",
+    requireEditor: "page",
+    run: async () => {
+      await refreshContinuousCells(client);
     },
   });
   hook.registerCommand({

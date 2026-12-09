@@ -36,6 +36,7 @@ import {
 import { renderMarkdownSummary } from "../../markdown_renderer/summary.ts";
 import { isWidgetValue } from "../../space_lua/fragment.ts";
 import { jsToLuaValue } from "../../space_lua/runtime.ts";
+import { updateContinuousCells } from "../../space_lua/continuous_cells.ts";
 import type { SysCallMapping } from "../system.ts";
 
 export function markdownSyscalls(client: Client): SysCallMapping {
@@ -333,6 +334,43 @@ export function markdownSyscalls(client: Client): SysCallMapping {
       examples: [
         {
           code: 'local tableText = markdown.objectsToTable({{name = "Pete", age = 20}})',
+        },
+      ],
+    },
+    "markdown.updateContinuousCells": {
+      callback: async (_ctx, text: string, pageName?: string): Promise<string> => {
+        const page = pageName ?? client.currentName();
+        const result = await updateContinuousCells(text, {
+          env: client.clientSystem.spaceLuaEnv.env,
+          currentPage: page ? { name: page } : undefined,
+          sourcePage: page,
+        });
+        return result.text;
+      },
+      description:
+        "Evaluates the `page-lua` / `lua-cell` blocks in Markdown text. Confirmed independent cells are not re-run; changed cells and their dependents get fresh or explicitly failed results, persisted next to the code.",
+      parameters: [
+        {
+          name: "text",
+          type: "string",
+          description: "Markdown containing continuous Lua cells.",
+        },
+        {
+          name: "pageName",
+          type: "string",
+          description: "Page used as currentPage during evaluation.",
+          optional: true,
+        },
+      ],
+      returns: [
+        {
+          type: "string",
+          description: "Markdown with updated cell result regions.",
+        },
+      ],
+      examples: [
+        {
+          code: 'local text = "```page-lua\\nreturn 2 + 2\\n```"\nprint(markdown.updateContinuousCells(text))',
         },
       ],
     },

@@ -98,6 +98,8 @@ type LuaThreadState = {
   // Widget nesting depth of the render evaluating this thread
   renderDepth?: number;
   pageScope?: PageScopeFrame;
+  // The continuous cell currently being evaluated, for its read/write graph
+  continuousCell?: unknown;
   // Told what the evaluation's reads depend on (render evaluations only)
   track?: Tracker;
 };

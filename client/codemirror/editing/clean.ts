@@ -10,6 +10,7 @@ import { bakedSectionPlugin } from "../syntax/baked_section.ts";
 import { cleanBlockPlugin } from "../syntax/block.ts";
 import { blockquotePlugin } from "../syntax/block_quote.ts";
 import { commentRegionPlugin } from "../syntax/comment_region.ts";
+import { continuousCellStatusPlugin } from "../syntax/continuous_cell.ts";
 import { dataBlockPreviewPlugin } from "../syntax/data_block_preview.ts";
 import { cleanEscapePlugin } from "../syntax/escapes.ts";
 import { fencedCodePlugin } from "../syntax/fenced_code.ts";
@@ -26,6 +27,7 @@ import { cleanWikiLinkPlugin } from "../syntax/wiki_link.ts";
 import { customSyntaxPlugin } from "../widgets/custom_syntax_widget.ts";
 import { htmlBlockPlugin, htmlInlinePlugin } from "../widgets/html_widget.ts";
 import { luaDirectivePlugin } from "../widgets/lua_directive.ts";
+import { continuousCellsPlugin } from "../../space_lua/continuous_cells_editor.ts";
 import { listIndentPlugin } from "./list_indent.ts";
 
 export function cleanModePlugins(client: Client) {
@@ -37,6 +39,7 @@ export function cleanModePlugins(client: Client) {
     attributePlugin(client),
     frontmatterPlugin(client),
     frontmatterPreviewPlugin(client),
+    continuousCellsPlugin(client),
     lineHandlePlugin(client),
     selectionBubblePlugin(client),
     dataBlockPreviewPlugin(client),
@@ -53,6 +56,7 @@ export function cleanModePlugins(client: Client) {
     blockquotePlugin(),
     admonitionPlugin(),
     commentRegionPlugin(client),
+    continuousCellStatusPlugin(),
     bakedSectionPlugin(client),
     hideMarksPlugin(),
     hideHeaderMarkPlugin(),
